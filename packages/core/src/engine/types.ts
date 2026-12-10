@@ -37,7 +37,11 @@ export interface StepResult {
 
 export interface GateResult { id: string; status: GateStatus; rationale: string; measurements?: Record<string, unknown>; tolerated?: string[] }
 
-export interface StepState { id: string; status: StepStatus; attempts: number; summary?: string; reason?: string; startedAt?: string; finishedAt?: string }
+export interface StepState {
+  id: string; status: StepStatus; attempts: number; summary?: string; reason?: string; startedAt?: string; finishedAt?: string;
+  /** The step finished and its changes are on disk, but the git commit failed: the next run retries the commit, never the step. */
+  commitPending?: { kind: string; message: string; error: string };
+}
 export interface GateAttempt { attempt: number; at: string; passed: boolean; results: GateResult[] }
 export interface PhaseState {
   key: string; jump: string; phase: PhaseId; status: PhaseStatus;

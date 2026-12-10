@@ -244,6 +244,25 @@ export class Engine {
       if ((await git.dirty()).length) return this.blocked(key, undefined, `not on work branch ${this.state.workBranch}`, [{ title: `Switch to ${this.state.workBranch}`, reason: 'resume needs the work branch', owner: 'developer', instruction: `git checkout ${this.state.workBranch}`, verification: 'sbu run', blocking: true }]);
       await git.checkout(this.state.workBranch);
     }
+    for (const st of planned.steps) {
+      const s = ps.steps[st.id];
+      const pending = s?.commitPending;
+      if (!s || !pending) continue;
+      try {
+        const sha = await git.commit('all', pending.message);
+        if (sha) this.emit({ type: 'commit', key, sha, kind: pending.kind as never, message: `${st.id} (commit retried)` });
+        const prev = await this.s.evidence.result(key, st.id);
+        if (prev) await this.s.evidence.writeResult({ ...prev, status: 'Passed', commit: sha, summary: prev.summary.replace(/ — changes kept, but the git commit failed: .*$/, '') });
+        s.status = 'Passed';
+        s.summary = prev?.summary.replace(/ — changes kept, but the git commit failed: .*$/, '') ?? s.summary;
+        s.commitPending = undefined;
+        await this.store.save();
+      } catch (e) {
+        s.commitPending = { ...pending, error: errorMessage(e) };
+        await this.store.save();
+        return this.blocked(key, st.id, `the commit of ${st.id} still fails: ${errorMessage(e)}`, [{ title: `Commit of ${st.id} failed`, reason: errorMessage(e), owner: 'developer', instruction: 'Fix the git problem named above, then sbu run (only the commit is retried)', verification: 'sbu run', blocking: true }]);
+      }
+    }
     const dirty = await git.dirty();
     const interrupted = Object.values(ps.steps).filter((s) => s.status === 'Running' || s.status === 'Cancelled');
     if (ps.status === 'Fixing') {
@@ -352,8 +371,16 @@ export class Engine {
     if (!cancelled && !step.mutating && after !== before && outcome.status === 'Passed') outcome = { status: 'Failed', summary: 'read-only step changed the working tree', data: outcome.data };
     if (!cancelled && outcome.status === 'Passed' && after && (step.mutating || outcome.commitKind)) {
       const kind = outcome.commitKind ?? 'automation';
-      commit = await this.s.git.commit('all', commitMessage(key, step.id, kind, outcome.summary.slice(0, 80)));
-      if (commit) this.emit({ type: 'commit', key, sha: commit, kind, message: outcome.summary });
+      const message = commitMessage(key, step.id, kind, outcome.summary.slice(0, 80));
+      try {
+        commit = await this.s.git.commit('all', message);
+        if (commit) this.emit({ type: 'commit', key, sha: commit, kind, message: outcome.summary });
+      } catch (e) {
+        // The step's work is done and kept on disk; only the checkpoint is missing. Resume retries the commit.
+        const error = errorMessage(e);
+        st.commitPending = { kind, message, error };
+        outcome = { ...outcome, status: 'Blocked', summary: `${outcome.summary} — changes kept, but the git commit failed: ${error}`, actions: [{ title: `Commit of ${step.id} failed`, reason: error, owner: 'developer', instruction: 'Fix the git problem named above (or nothing, if it was transient); sbu run retries only the commit', verification: 'sbu run', blocking: true }] };
+      }
     }
     const actions: DeveloperAction[] = (outcome.actions ?? []).map((a) => ({ ...a, id: shortId(key, step.id, a.title), phaseKey: key, stepId: step.id }));
     const result: StepResult = {

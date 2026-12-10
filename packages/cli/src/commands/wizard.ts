@@ -7,7 +7,7 @@ import {
   type Approval, type Composed, type Credentials, type KnowledgeView, type LoadedPolicy, type LocalStart, type ProjectFacts, type RunResult,
   type TargetOption, type UpgradeReport, type UserInputs, type UserInputsPatch,
 } from '@spring-upgrade/core';
-import { describeModels, type ComposeOptions } from '@spring-upgrade/core/node';
+import { describeModels, openEngine, type ComposeOptions } from '@spring-upgrade/core/node';
 import { table } from '../io.js';
 import { NonInteractivePrompter, TerminalPrompter, type Choice, type Prompter } from '../prompt.js';
 import type { CliContext } from '../runtime.js';
@@ -578,6 +578,8 @@ class Wizard {
       if (unproposed.length) choices.push({ label: `Open approval requests for ${unproposed.length} knowledge item(s) (sbu knowledge propose)`, value: 'propose' });
       const allItems = await c.knowledgeSession.items();
       const needPrechecks = !c.knowledge.bound('PRECHECKS') && !allItems.some((i) => i.slot === 'PRECHECKS' && !i.source.startsWith('.spring-upgrade/cache/')) && /PRECHECKS/.test(`${result.message} ${JSON.stringify(result.actions ?? [])}`);
+      const interruptedStep = /step (F\d\.\d+) was interrupted and left uncommitted changes/.exec(result.message)?.[1];
+      if (interruptedStep) choices.push({ label: `Discard the unfinished changes of ${interruptedStep} and run it again (sbu recover; shows the files first)`, value: 'recover' });
       if (needPrechecks) choices.push({ label: 'Draft PRECHECKS from Confluence (or generate them from the project) for your approval', value: 'prechecks' });
       if (approvedUnlocked.length) choices.push({ label: `Lock ${approvedUnlocked.length} approved knowledge item(s) (sbu knowledge lock)${c.fs.exists(PATHS.planLock) ? ' — WARNING: makes the locked plan stale' : ''}`, value: 'lock' });
       choices.push({ label: 'I fixed something outside the wizard — run again', value: 'rerun' });
@@ -585,6 +587,16 @@ class Wizard {
       printBlockers(this.ctx, result);
       const action = await this.p.select('\nWhat next?', choices, { default: choices.length - 1 });
       if (action === 'stop') break;
+      if (action === 'recover') {
+        const dirty = await c.git.dirty();
+        this.say(`  files with unfinished changes:\n${dirty.map((f) => `    ${f}`).join('\n') || '    (none)'}`);
+        if (await this.p.confirm('  Discard these changes? The step runs again from a clean state.', { default: false })) {
+          const engine = await openEngine(c);
+          const gone = await engine.recover();
+          this.say(`  discarded ${gone.length} path(s)`);
+        }
+        continue;
+      }
       if (action === 'prechecks') { await this.draftPrechecks(plan, c); continue; }
       if (action === 'propose') { const ids = await c.knowledgeSession.propose(); this.say(`  ${ids.length} approval request(s) opened`); continue; }
       if (action === 'lock') { const lock = await c.knowledgeSession.lock(); this.say(`  locked ${lock.bindings.length} binding(s)`); continue; }

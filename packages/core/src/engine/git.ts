@@ -56,7 +56,8 @@ export class GitOps {
     }
     const staged = await this.git(['diff', '--cached', '--name-only']);
     if (!staged) return undefined;
-    await this.git(['-c', 'user.name=Spring Upgrade Agent', '-c', 'user.email=sbu@localhost', 'commit', '-q', '--no-verify', '-m', message]);
+    // Engine commits are local checkpoints: no signing prompts, hooks or identity requirements may block them.
+    await this.git(['-c', 'user.name=Spring Upgrade Agent', '-c', 'user.email=sbu@localhost', '-c', 'commit.gpgsign=false', '-c', 'user.useConfigOnly=false', '-c', 'core.safecrlf=false', 'commit', '-q', '--no-verify', '--no-gpg-sign', '-m', message]);
     return this.head();
   }
 
@@ -65,7 +66,7 @@ export class GitOps {
    * everything else but exits 1 with "paths are ignored by one of your .gitignore files"; that case is not an error.
    */
   private async add(pathspecs: string[]): Promise<void> {
-    const r = await this.exec.run('git', ['-c', 'advice.addIgnoredFile=false', 'add', '-A', '--', ...pathspecs], { cwd: this.root, timeoutMs: 120000 });
+    const r = await this.exec.run('git', ['-c', 'advice.addIgnoredFile=false', '-c', 'core.safecrlf=false', 'add', '-A', '--', ...pathspecs], { cwd: this.root, timeoutMs: 120000 });
     if (r.code === 0) return;
     const out = `${r.stderr}\n${r.stdout}`;
     if (/ignored by one of your \.gitignore files/i.test(out) && !/^(fatal|error):/im.test(out)) return;

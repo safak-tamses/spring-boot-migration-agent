@@ -25,7 +25,7 @@ class Runner implements ProcessRunner {
   }
 }
 
-function setup() {
+function setup(opts: { gitignore?: string; hostileGit?: boolean } = {}) {
   const root = tmp('sbu-engine-');
   const jdk = path.join(root + '-jdk', 'bin');
   mkdirSync(jdk, { recursive: true });
@@ -34,7 +34,7 @@ function setup() {
   writeFileSync(path.join(root, 'pom.xml'), '<project><modelVersion>4.0.0</modelVersion><parent><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-parent</artifactId><version>3.3.2</version></parent><artifactId>d</artifactId></project>\n');
   mkdirSync(path.join(root, 'src'));
   writeFileSync(path.join(root, 'src/App.java'), 'class App {}\n');
-  writeFileSync(path.join(root, '.gitignore'), 'target/\n');
+  writeFileSync(path.join(root, '.gitignore'), opts.gitignore ?? 'target/\n');
   writeFileSync(path.join(root, 'policy.yaml'), `version: 1
 chain: { stops: ["3.3", "3.4"], allowedTargets: ["3.4"] }
 boot: { pins: { "3.3": "3.3.13", "3.4": "3.4.13" } }
@@ -43,6 +43,12 @@ tools: { rewrite: { plugin: "6.46.1", recipes: { "3.3->3.4": { recipe: "R", arti
 `);
   const git = (...a: string[]) => execFileSync('git', a, { cwd: root, stdio: 'ignore' });
   git('init', '-q', '-b', 'main'); git('add', '-A'); git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'init');
+  if (opts.hostileGit) {
+    // corporate-style repository settings that must not break engine commits
+    git('config', 'commit.gpgsign', 'true'); git('config', 'gpg.program', 'false');
+    git('config', 'core.autocrlf', 'true'); git('config', 'advice.addIgnoredFile', 'true');
+    writeFileSync(path.join(root, '.git/hooks/pre-commit'), '#!/bin/sh\nexit 1\n'); chmodSync(path.join(root, '.git/hooks/pre-commit'), 0o755);
+  }
   return root;
 }
 
@@ -159,4 +165,68 @@ test('a read-only step that changes the tree fails; cancellation is reported as 
   const root2 = setup();
   const r2 = await (await Engine.open(await composeServices({ repoRoot: root2, cwd: root2, processRunner: new Runner(), env: {} }), { executors: stubs() })).run({ kind: 'end' }, { signal: ac.signal });
   assert.equal(r2.outcome, 'cancelled');
+});
+
+test('a project that git-ignores .spring-upgrade, signs commits and has failing hooks still runs every phase to completion', async () => {
+  const root = setup({ gitignore: 'target/\n.spring-upgrade\n.spring-upgrade/\n', hostileGit: true });
+  let g31 = 0;
+  const evaluators = Object.fromEntries(Object.keys(GATE_EVALUATORS).map((id) => [id, (): GateResult => (id === 'G3.1' && g31++ === 0 ? { id, status: 'Fail', rationale: 'first attempt fails' } : { id, status: 'Pass', rationale: 'ok' })]));
+  const open = async () => Engine.open(await composeServices({ repoRoot: root, cwd: root, processRunner: new Runner(), env: {} }), { executors: stubs(), evaluators });
+  const { ApprovalStore } = await import('../src/approvals.js');
+  const { NodeFileSystem } = await import('../src/util/fs.js');
+  const { KnowledgeSession } = await import('../src/knowledge/session.js');
+  const fs = new NodeFileSystem(root);
+  const slot = (id: string, json: string) => `<!-- slot: ${id} -->\n\`\`\`json\n${json}\n\`\`\`\n`;
+  // knowledge in the runtime directory (ignored by the project)
+  await fs.write('.spring-upgrade/knowledge/k.md', [slot('PRECHECKS', '{"items":[]}'), slot('TOOLING_APPROVAL', '{"approvedBy":"sec"}'), slot('SMOKE_SUITE', '{"tests":["A"]}'), slot('ENV_ORDER', '{"environments":["dev"]}'), slot('DOCS', '{"tasks":[]}')].join('\n'));
+  const store = await ApprovalStore.open(fs);
+  const ks = new KnowledgeSession(fs, store, ['.spring-upgrade/knowledge']);
+  for (const id of await ks.propose()) await store.decide(id, 'approved', { by: 't' });
+  await ks.lock();
+
+  let r = await (await open()).run();
+  assert.equal(r.outcome, 'blocked', r.message);
+  assert.equal(r.key, 'J1/F3', r.message);
+  writeFileSync(path.join(root, 'src/Fix.java'), 'class Fix {}\r\n');
+  r = await (await open()).run();
+  assert.equal(r.outcome, 'complete', r.message);
+  const log = execFileSync('git', ['log', '--format=%s', 'upgrade/test'], { cwd: root }).toString();
+  assert.match(log, /automation F3\.4/);
+  assert.match(log, /manual developer fix after gate failure/);
+  const files = execFileSync('git', ['log', '--name-only', '--format=', 'upgrade/test'], { cwd: root }).toString();
+  assert.doesNotMatch(files, /\.spring-upgrade\//, 'ignored runtime files are never forced into commits');
+  assert.ok(existsSync(path.join(root, PATHS.reportJson)), 'evidence stays on disk');
+});
+
+test('a failed git commit after a mutating step blocks once; the next run retries only the commit (the step is not re-applied)', async () => {
+  const root = setup();
+  let failNext = false;
+  let f34Runs = 0;
+  class FlakyGit extends Runner {
+    async run(command: string, args: string[], opts: Parameters<ProcessRunner['run']>[2]) {
+      if (command.endsWith('git') && args.includes('commit') && failNext) { failNext = false; return { command, args, cwd: opts.cwd, code: 128, stdout: '', stderr: 'fatal: Unable to create index.lock: File exists', timedOut: false, durationMs: 1 }; }
+      return super.run(command, args, opts);
+    }
+  }
+  const ex = stubs().map((e) => e.id !== 'F3.4' ? e : { id: e.id, async run(ctx: Parameters<StepExecutor['run']>[0]) { f34Runs++; failNext = true; return e.run(ctx); } });
+  const evaluators = Object.fromEntries(Object.keys(GATE_EVALUATORS).map((id) => [id, (): GateResult => ({ id, status: 'Pass', rationale: 'ok' })]));
+  const open = async () => Engine.open(await composeServices({ repoRoot: root, cwd: root, processRunner: new FlakyGit(), env: {} }), { executors: ex, evaluators });
+  const { ApprovalStore } = await import('../src/approvals.js');
+  const { NodeFileSystem } = await import('../src/util/fs.js');
+  const { KnowledgeSession } = await import('../src/knowledge/session.js');
+  const fs = new NodeFileSystem(root);
+  const slot = (id: string, json: string) => `<!-- slot: ${id} -->\n\`\`\`json\n${json}\n\`\`\`\n`;
+  await fs.write('.spring-upgrade/knowledge/k.md', [slot('PRECHECKS', '{"items":[]}'), slot('TOOLING_APPROVAL', '{"approvedBy":"sec"}'), slot('SMOKE_SUITE', '{"tests":["A"]}'), slot('ENV_ORDER', '{"environments":["dev"]}'), slot('DOCS', '{"tasks":[]}')].join('\n'));
+  const store = await ApprovalStore.open(fs);
+  const ks = new KnowledgeSession(fs, store, ['.spring-upgrade/knowledge']);
+  for (const id of await ks.propose()) await store.decide(id, 'approved', { by: 't' });
+  await ks.lock();
+
+  let r = await (await open()).run();
+  assert.equal(r.outcome, 'blocked', r.message);
+  assert.match(r.message, /changes kept, but the git commit failed: .*index\.lock/);
+  r = await (await open()).run();
+  assert.equal(r.outcome, 'complete', r.message);
+  assert.equal(f34Runs, 1, 'the rewrite step ran once; only its commit was retried');
+  assert.match(execFileSync('git', ['log', '--format=%s', 'upgrade/test'], { cwd: root }).toString(), /automation F3\.4/);
 });
