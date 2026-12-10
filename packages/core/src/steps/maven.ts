@@ -37,7 +37,7 @@ export class Maven {
     const home = this.javaHome(opts.jdk);
     const base = ['-B', '-ntp', ...(this.policy.policy.build?.mavenArgs ?? [])];
     const timeoutMs = opts.timeoutMs ?? (this.policy.policy.build?.timeoutMinutes ?? 60) * 60000;
-    return this.exec.run(this.command(), [...base, ...args], { cwd: opts.cwd ?? this.fs.root, timeoutMs, signal: opts.signal, env: home ? { JAVA_HOME: home, PATH: `${path.join(home, 'bin')}${path.delimiter}${process.env.PATH ?? ''}` } : undefined });
+    return this.exec.run(this.command(), [...base, ...args], { cwd: opts.cwd ?? this.fs.root, timeoutMs, signal: opts.signal, env: home ? { JAVA_HOME: home, PATH: `${path.join(home, 'bin')}${path.delimiter}${process.env.PATH ?? process.env.Path ?? ''}` } : undefined });
   }
 
   async lifecycle(goals: string[], opts: { jdk?: number; extra?: string[]; signal?: AbortSignal; modules?: string[] } = {}): Promise<LifecycleData> {

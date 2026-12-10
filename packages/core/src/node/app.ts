@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import * as path from 'node:path';
-import { winQuote } from '../exec.js';
+import { mergeEnv, winQuote } from '../exec.js';
 
 export interface AppStartOptions { root: string; module?: string; profile?: string; javaHome?: string; mavenCmd: string; mavenArgs: string[]; healthUrl: string; timeoutSeconds: number; jvmArgs: string[]; signal?: AbortSignal }
 export interface AppStartResult { healthy: boolean; status?: string; startupMs: number; log: string; error?: string }
@@ -11,7 +11,7 @@ export class NodeAppRunner implements AppRunner {
   async start(o: AppStartOptions): Promise<AppStartResult> {
     const started = Date.now();
     const args = ['-B', '-ntp', ...o.mavenArgs, 'spring-boot:run', ...(o.module ? ['-f', path.join(o.module, 'pom.xml')] : []), ...(o.profile ? [`-Dspring-boot.run.profiles=${o.profile}`] : []), ...(o.jvmArgs.length ? [`-Dspring-boot.run.jvmArguments=${o.jvmArgs.join(' ')}`] : [])];
-    const env = { ...process.env, ...(o.javaHome ? { JAVA_HOME: o.javaHome, PATH: `${path.join(o.javaHome, 'bin')}${path.delimiter}${process.env.PATH}` } : {}) };
+    const env = mergeEnv(process.env, o.javaHome ? { JAVA_HOME: o.javaHome, PATH: `${path.join(o.javaHome, 'bin')}${path.delimiter}${process.env.PATH ?? process.env.Path ?? ''}` } : undefined);
     const win = process.platform === 'win32';
     const child = win && /\.(cmd|bat)$/i.test(o.mavenCmd)
       ? spawn([o.mavenCmd, ...args].map(winQuote).join(' '), { cwd: o.root, env, shell: true, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })

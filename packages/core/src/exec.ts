@@ -26,7 +26,7 @@ export class NodeProcessRunner implements ProcessRunner {
       let stderr = '';
       let timedOut = false;
       let settled = false;
-      const env = { ...process.env, ...opts.env } as Record<string, string>;
+      const env = mergeEnv(process.env, opts.env);
       const win = process.platform === 'win32';
       // Node >= 18.20.2 / 20.12.2 refuses to spawn .cmd/.bat without a shell (CVE-2024-27980, spawn EINVAL):
       // run them through cmd.exe with every argument quoted.
@@ -62,14 +62,29 @@ export class NodeProcessRunner implements ProcessRunner {
 
 export interface CommandRecord { command: string; args: string[]; cwd: string; code: number | null; timedOut: boolean; durationMs: number; error?: string }
 
+/** Allow-list name of a command: file name without directory, and on any platform without .exe/.cmd/.bat (case-insensitive). */
+export function commandName(command: string): string {
+  return command.split(/[\\/]/).pop()!.replace(/\.(exe|cmd|bat)$/i, '').toLowerCase();
+}
+
+/** Merge environment overrides; Windows variable names are case-insensitive (Path vs PATH must not both exist). */
+export function mergeEnv(base: NodeJS.ProcessEnv, extra: Record<string, string | undefined> | undefined, win = process.platform === 'win32'): Record<string, string> {
+  const out = { ...base } as Record<string, string>;
+  for (const [k, v] of Object.entries(extra ?? {})) {
+    if (win) for (const existing of Object.keys(out)) if (existing.toLowerCase() === k.toLowerCase()) delete out[existing];
+    if (v !== undefined) out[k] = v;
+  }
+  return out;
+}
+
 /** Allow-listed command execution. Models never reach this; only executors with compiled args do. */
 export class Exec {
-  private readonly allowed = new Set(['mvn', 'mvnw', 'git', 'java', 'mvn.cmd', 'mvnw.cmd']);
+  private readonly allowed = new Set(['mvn', 'mvnw', 'git', 'java']);
   readonly records: CommandRecord[] = [];
   constructor(private readonly runner: ProcessRunner, private readonly root: string) {}
 
   async run(command: string, args: string[], opts: Partial<RunOptions> = {}): Promise<RunResult> {
-    const base = command.split(/[\\/]/).pop()!;
+    const base = commandName(command);
     if (!this.allowed.has(base)) throw new SbuError('UNSUPPORTED', `command not allow-listed: ${base}`);
     if (opts.signal?.aborted) throw new CancelledError();
     const res = await this.runner.run(command, args, { cwd: opts.cwd ?? this.root, ...opts });
