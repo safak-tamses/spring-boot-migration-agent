@@ -47,11 +47,25 @@ export class GitOps {
 
   async commit(paths: string[] | 'all', message: string): Promise<string | undefined> {
     if (paths === 'all') await this.git(['add', '-A', '--', '.', ':(exclude,glob)**/target/**', `:(exclude,glob)${RUNTIME_DIR}/**`]);
-    else if (paths.length) await this.git(['add', '-A', '--', ...paths]);
+    else {
+      // Paths the repository ignores (e.g. a project .gitignore that lists .spring-upgrade/) are not forced in:
+      // they stay local evidence and the commit covers the rest.
+      const tracked: string[] = [];
+      for (const p of paths) if (!(await this.ignored(p))) tracked.push(p);
+      if (tracked.length) await this.git(['add', '-A', '--', ...tracked]);
+    }
     const staged = await this.git(['diff', '--cached', '--name-only']);
     if (!staged) return undefined;
     await this.git(['-c', 'user.name=Spring Upgrade Agent', '-c', 'user.email=sbu@localhost', 'commit', '-q', '--no-verify', '-m', message]);
     return this.head();
+  }
+
+  /** True when git ignores the path and it has no tracked content (git add would refuse it). */
+  async ignored(rel: string): Promise<boolean> {
+    const r = await this.exec.run('git', ['check-ignore', '-q', '--', rel], { cwd: this.root });
+    if (r.code !== 0) return false;
+    const tracked = await this.gitRaw(['ls-files', '--', rel], true);
+    return !tracked.trim();
   }
 
   async resetHard(sha: string): Promise<void> { await this.git(['reset', '-q', '--hard', sha]); }
