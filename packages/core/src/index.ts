@@ -18,6 +18,7 @@ export * from './confluence/config.js';
 export * from './confluence/sync.js';
 export * from './knowledge/slots.js';
 export * from './knowledge/prechecks.js';
+export * from './knowledge/drafts.js';
 export * from './knowledge/session.js';
 export * from './knowledge/view.js';
 export * from './llm/models.js';

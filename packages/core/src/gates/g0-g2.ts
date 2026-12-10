@@ -40,7 +40,7 @@ export const G1: Record<string, Ev> = {
       if (!j.sourcePin) p.push(`no policy pin for ${j.from}`);
       for (const r of f.pom.now.refs) if (r.version !== j.sourcePin) p.push(`${r.pom}: Boot ${r.version} != source pin ${j.sourcePin}`);
     }
-    return verdict('G1.1', p, `source at exact pin ${j.sourcePin ?? f.expect.corporate?.sourceParentPin}`);
+    return verdict('G1.1', p, f.expect.enterprise ? `enterprise parent at exact pin ${f.expect.corporate?.sourceParentPin}` : `source at exact pin ${j.sourcePin}`);
   },
   'G1.2': (f) => verifyVerdict(f, 'G1.2', 'F1.6', 'source-Java verify'),
   'G1.3': (f) => {
