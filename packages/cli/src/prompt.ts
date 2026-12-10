@@ -67,7 +67,10 @@ export class TerminalPrompter implements Prompter {
   secret(question: string): Promise<string> {
     const input = this.input;
     if (!input.isTTY || typeof input.setRawMode !== 'function') return Promise.reject(new Error('masked input requires a TTY'));
-    this.rl?.pause();
+    // The readline line editor keeps echoing keypresses while it exists (even paused): close it for the masked read;
+    // the next normal prompt creates a fresh one.
+    if (this.rl) { const rl = this.rl; this.rl = undefined; rl.close(); }
+    input.removeAllListeners('keypress');
     return new Promise((resolve, reject) => {
       const wasRaw = input.isRaw;
       let value = '';
@@ -78,7 +81,6 @@ export class TerminalPrompter implements Prompter {
         try { input.setRawMode(wasRaw); } catch { /* closed */ }
         input.pause();
         this.output.write('\n');
-        this.rl?.resume();
       };
       const onAbort = () => { restore(); reject(new CancelledError()); };
       const onData = (buf: Buffer) => {

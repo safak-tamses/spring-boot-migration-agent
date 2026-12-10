@@ -29,6 +29,22 @@ test('secret input is masked (never echoed) and raw mode is restored', async () 
   p.close();
 });
 
+test('secret input stays masked after earlier readline prompts (no echo through the line editor)', async () => {
+  const t = tty();
+  const p = new TerminalPrompter(t.input as never, t.output as never);
+  const first = p.text('Project');
+  t.input.write('demo\r');
+  assert.equal(await first, 'demo');
+  const pending = p.secret('Token');
+  t.input.write('tok-SECRET-123\r');
+  assert.equal(await pending, 'tok-SECRET-123');
+  assert.ok(!t.written().includes('SECRET'), `secret echoed: ${JSON.stringify(t.written())}`);
+  const after = p.text('Next');
+  t.input.write('ok\r');
+  assert.equal(await after, 'ok');
+  p.close();
+});
+
 test('Ctrl+C during a secret prompt cancels and restores the terminal', async () => {
   const t = tty();
   const p = new TerminalPrompter(t.input as never, t.output as never);

@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import * as path from 'node:path';
+import { winQuote } from '../exec.js';
 
 export interface AppStartOptions { root: string; module?: string; profile?: string; javaHome?: string; mavenCmd: string; mavenArgs: string[]; healthUrl: string; timeoutSeconds: number; jvmArgs: string[]; signal?: AbortSignal }
 export interface AppStartResult { healthy: boolean; status?: string; startupMs: number; log: string; error?: string }
@@ -11,16 +12,20 @@ export class NodeAppRunner implements AppRunner {
     const started = Date.now();
     const args = ['-B', '-ntp', ...o.mavenArgs, 'spring-boot:run', ...(o.module ? ['-f', path.join(o.module, 'pom.xml')] : []), ...(o.profile ? [`-Dspring-boot.run.profiles=${o.profile}`] : []), ...(o.jvmArgs.length ? [`-Dspring-boot.run.jvmArguments=${o.jvmArgs.join(' ')}`] : [])];
     const env = { ...process.env, ...(o.javaHome ? { JAVA_HOME: o.javaHome, PATH: `${path.join(o.javaHome, 'bin')}${path.delimiter}${process.env.PATH}` } : {}) };
-    const child = spawn(o.mavenCmd, args, { cwd: o.root, env, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] });
+    const win = process.platform === 'win32';
+    const child = win && /\.(cmd|bat)$/i.test(o.mavenCmd)
+      ? spawn([o.mavenCmd, ...args].map(winQuote).join(' '), { cwd: o.root, env, shell: true, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+      : spawn(o.mavenCmd, args, { cwd: o.root, env, detached: !win, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     let log = '';
     child.stdout.on('data', (d: Buffer) => { if (log.length < 5e6) log += d.toString(); });
     child.stderr.on('data', (d: Buffer) => { if (log.length < 5e6) log += d.toString(); });
     let exited = false;
     child.on('exit', () => { exited = true; });
     const stop = async () => {
-      try { if (child.pid && process.platform !== 'win32') process.kill(-child.pid, 'SIGTERM'); else child.kill(); } catch { /* gone */ }
+      // Windows: the app JVM is a grandchild of cmd.exe/mvn.cmd, so kill the whole tree.
+      try { if (child.pid && !win) process.kill(-child.pid, 'SIGTERM'); else if (child.pid) spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }); } catch { /* gone */ }
       for (let i = 0; i < 40 && !exited; i++) await new Promise((r) => setTimeout(r, 250));
-      if (!exited) try { if (child.pid) process.kill(-child.pid, 'SIGKILL'); } catch { /* gone */ }
+      if (!exited && !win) try { if (child.pid) process.kill(-child.pid, 'SIGKILL'); } catch { /* gone */ }
     };
     const deadline = started + o.timeoutSeconds * 1000;
     let status: string | undefined;

@@ -11,6 +11,13 @@ export interface ProcessRunner { run(command: string, args: string[], opts: RunO
 
 const MAX_OUTPUT = 20 * 1024 * 1024;
 
+/** Quote one argument for cmd.exe (used only for .cmd/.bat on Windows). */
+export function winQuote(arg: string): string {
+  if (arg === '') return '""';
+  if (!/[\s"&|<>^%(),;=!]/.test(arg)) return arg;
+  return `"${arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1').replace(/%/g, '"%"')}"`;
+}
+
 export class NodeProcessRunner implements ProcessRunner {
   run(command: string, args: string[], opts: RunOptions): Promise<RunResult> {
     return new Promise((resolve) => {
@@ -20,9 +27,19 @@ export class NodeProcessRunner implements ProcessRunner {
       let timedOut = false;
       let settled = false;
       const env = { ...process.env, ...opts.env } as Record<string, string>;
-      const child = spawn(command, args, { cwd: opts.cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
+      const win = process.platform === 'win32';
+      // Node >= 18.20.2 / 20.12.2 refuses to spawn .cmd/.bat without a shell (CVE-2024-27980, spawn EINVAL):
+      // run them through cmd.exe with every argument quoted.
+      const viaShell = win && /\.(cmd|bat)$/i.test(command);
+      const child = viaShell
+        ? spawn([command, ...args].map(winQuote).join(' '), { cwd: opts.cwd, env, stdio: ['pipe', 'pipe', 'pipe'], shell: true, windowsHide: true })
+        : spawn(command, args, { cwd: opts.cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: !win, windowsHide: true });
       const kill = () => {
-        try { if (child.pid && process.platform !== 'win32') process.kill(-child.pid, 'SIGTERM'); else child.kill('SIGTERM'); } catch { /* gone */ }
+        try {
+          if (!child.pid) return;
+          if (win) spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+          else process.kill(-child.pid, 'SIGTERM');
+        } catch { try { child.kill('SIGTERM'); } catch { /* gone */ } }
       };
       const timer = opts.timeoutMs ? setTimeout(() => { timedOut = true; kill(); }, opts.timeoutMs) : undefined;
       const onAbort = () => kill();
