@@ -3,7 +3,7 @@ import * as path from 'node:path';
 import {
   artifactoryConfig, ARTIFACTORY_ENV, buildReport, cacheManifest, CancelledError, collectRepoFiles, confluenceConfig, CONFLUENCE_ENV, deriveJumps,
   EXIT_CODES, GATE_CONTRACT_VERSION, ga, isPlaceholder, javaReleaseOf, loadPolicyFile, locatePolicy, ModelSelection, neededPolicyPaths, NodeFileSystem,
-  parseJavaRelease, PATHS, resolveEffectiveBoot, type PomFile, selectabilityGaps, suggestPolicyValues, suggestEnterpriseParent, suggestEntLibPins, applyPolicySuggestions, upsertEntLibPinsBlock, parsePolicy, type PolicySuggestion, previewConfluence, readUserInputs, SbuError, SLOT_IDS, unresolvedPaths, validateUserInputs, writeReport,
+  parseJavaRelease, PATHS, resolveEffectiveBoot, type PomFile, selectabilityGaps, suggestPolicyValues, suggestEnterpriseParent, suggestEntLibPins, applyPolicySuggestions, documentedVersions, type DocumentedVersion, upsertEntLibPinsBlock, parsePolicy, type PolicySuggestion, previewConfluence, readUserInputs, SbuError, SLOT_IDS, unresolvedPaths, validateUserInputs, writeReport,
   type Approval, type Composed, type Credentials, type KnowledgeView, type LoadedPolicy, type LocalStart, type ProjectFacts, type RunResult,
   type TargetOption, type UpgradeReport, type UserInputs, type UserInputsPatch,
 } from '@spring-upgrade/core';
@@ -46,6 +46,7 @@ interface Plan {
   model: ModelChoice;
   modelLabel: string;
   knowledge: string;
+  documented?: DocumentedVersion[];
 }
 
 class Wizard {
@@ -121,7 +122,7 @@ class Wizard {
       // Policy values the target list needs (enterprise parent, exact pins): looked up, then approved by a human.
       const pre = suggestEnterpriseParent(plan.policy.policy, repo.poms[0]!, !!effectiveBoot);
       const gaps = selectabilityGaps(plan.policy.policy, currentBoot, inspected.usesCloud);
-      const found = gaps.target && gaps.missing.length ? await suggestPolicyValues(plan.policy.policy, currentBoot, gaps.target, gaps.missing, { catalog: t.catalog, signal: this.ctx.signal }) : { suggestions: [], unresolved: [] };
+      const found = gaps.target && gaps.missing.length ? await suggestPolicyValues(plan.policy.policy, currentBoot, gaps.target, gaps.missing, { catalog: t.catalog, signal: this.ctx.signal, documented: plan.documented }) : { suggestions: [], unresolved: [] };
       const approved = await this.approveSuggestions(`Policy values the target list needs (stops up to ${gaps.target ?? '-'})`, [...pre, ...found.suggestions], found.unresolved);
       if (approved.length) {
         await this.writePolicy(plan, approved);
@@ -136,7 +137,7 @@ class Wizard {
     if (currentBoot) {
       const gaps = this.policyGaps(plan, inspected, rootJava, repo);
       if (gaps.missing.length) {
-        const sug = await suggestPolicyValues(plan.policy.policy, currentBoot, plan.target.minor, gaps.missing, { catalog: t.catalog, signal: this.ctx.signal });
+        const sug = await suggestPolicyValues(plan.policy.policy, currentBoot, plan.target.minor, gaps.missing, { catalog: t.catalog, signal: this.ctx.signal, documented: plan.documented });
         const approved = await this.approveSuggestions(`Policy values ${currentBoot} → ${plan.target.minor} still needs`, sug.suggestions, sug.unresolved);
         if (approved.length) {
           await this.writePolicy(plan, approved);
@@ -331,6 +332,7 @@ class Wizard {
     if (!c.confluence.credentials) { this.say(`  Confluence: no token (${cache}); synchronisation would report needs-token`); plan.confluence.status += `; ${cache}`; return; }
     try {
       const pages = await previewConfluence(c.http, c.confluence, this.ctx.signal);
+      plan.documented = documentedVersions(pages.map((x) => x.title));
       this.say(`  Confluence: ${pages.length} page(s) in scope${pages.length ? `: ${pages.slice(0, 5).map((x) => x.title).join(', ')}${pages.length > 5 ? ', …' : ''}` : ''} (${cache})`);
       plan.confluence.status += `; ${pages.length} page(s) in scope`;
     } catch (e) {

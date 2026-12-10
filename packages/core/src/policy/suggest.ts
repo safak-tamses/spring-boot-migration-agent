@@ -48,12 +48,24 @@ export function recipeNameFor(to: string): string | undefined {
   return undefined;
 }
 
-interface Lookup { catalog: VersionCatalog; signal?: AbortSignal; refresh?: boolean }
+/** A version named by an approved document (e.g. a Confluence page title "Spring Boot 3.5.16 Upgrade"). */
+export interface DocumentedVersion { version: string; source: string }
+
+interface Lookup { catalog: VersionCatalog; signal?: AbortSignal; refresh?: boolean; documented?: DocumentedVersion[] }
+
+/** x.y.z versions named in document titles (Confluence pages in the policy scope). */
+export function documentedVersions(titles: string[]): DocumentedVersion[] {
+  const out: DocumentedVersion[] = [];
+  for (const t of titles) for (const m of t.matchAll(/(?<![\d.])v?(\d+\.\d+\.\d+)(?![\d.])/g)) out.push({ version: m[1]!, source: `Confluence page "${t}"` });
+  return out;
+}
 
 async function versionsOf(l: Lookup, gaKey: string): Promise<{ versions: string[]; error?: string }> {
   if (!l.catalog.configured) return { versions: l.catalog.cached(gaKey)?.versions ?? [], error: l.catalog.cached(gaKey) ? undefined : 'Artifactory is not configured or has no credentials' };
-  try { return { versions: (await l.catalog.get(gaKey, { refresh: l.refresh, signal: l.signal }))?.versions ?? [] }; }
-  catch (e) { return { versions: l.catalog.cached(gaKey)?.versions ?? [], error: (e as Error).message }; }
+  try {
+    const versions = (await l.catalog.get(gaKey, { refresh: l.refresh, signal: l.signal }))?.versions ?? [];
+    return versions.length ? { versions } : { versions, error: `Artifactory repository ${l.catalog.config?.repository ?? ''} has no maven-metadata.xml for ${gaKey} (it may not proxy Maven Central)` };
+  } catch (e) { return { versions: l.catalog.cached(gaKey)?.versions ?? [], error: (e as Error).message }; }
 }
 
 /**
@@ -102,18 +114,33 @@ export async function suggestPolicyValues(policy: Policy, current: string, targe
     const pinPath = `boot.pins.${to}`;
     if (want.has(pinPath)) {
       const r = await vers(BOOT_BOM_GA);
-      const v = latestOf(r.versions.filter((x) => minorOf(x) === to && isRelease(x)));
-      if (v) push({ path: pinPath, keys: ['boot', 'pins', to], value: v, source: `Artifactory ${BOOT_BOM_GA} (latest ${to}.x release)` });
-      else fail(pinPath, r.error ?? `no ${to}.x release in Artifactory`);
+      // Approved documentation first (the organisation's pin), Artifactory's latest release otherwise.
+      const docs = (l.documented ?? []).filter((d) => minorOf(d.version) === to && isRelease(d.version));
+      const doc = docs.find((d) => d.version === latestOf(docs.map((x) => x.version)));
+      if (doc) {
+        const avail = r.versions.length ? (r.versions.includes(doc.version) ? 'available in Artifactory' : 'NOT found in Artifactory') : 'Artifactory availability unknown';
+        push({ path: pinPath, keys: ['boot', 'pins', to], value: doc.version, source: doc.source, note: avail });
+      } else {
+        const v = latestOf(r.versions.filter((x) => minorOf(x) === to && isRelease(x)));
+        if (v) push({ path: pinPath, keys: ['boot', 'pins', to], value: v, source: `Artifactory ${BOOT_BOM_GA} (latest ${to}.x release)` });
+        else fail(pinPath, `no approved document names a ${to}.x version, and ${r.error ?? `Artifactory has no ${to}.x release`}`);
+      }
     }
     const recipePath = `tools.rewrite.recipes.${key}.recipe`;
+    const artPath = `tools.rewrite.recipes.${key}.artifacts`;
     if (want.has(recipePath)) {
       const name = recipeNameFor(to);
-      if (name) push({ path: recipePath, keys: ['tools', 'rewrite', 'recipes', key, 'recipe'], value: name, source: 'OpenRewrite rewrite-spring naming convention', note: 'confirm the recipe exists in the rewrite-spring version below' });
-      else fail(recipePath, `no OpenRewrite recipe convention for Boot ${to}`);
+      if (!name) fail(recipePath, `no OpenRewrite recipe convention for Boot ${to}`);
+      else if (!policy.tools.rewrite.recipes[key]) {
+        // No entry at all: a recipe needs its artifacts in the same entry (policy schema).
+        const r = await vers(REWRITE_SPRING_GA);
+        const v = latestOf(r.versions.filter(isRelease));
+        push({ path: `tools.rewrite.recipes.${key}`, keys: ['tools', 'rewrite', 'recipes', key], value: { recipe: name, artifacts: [v ? `${REWRITE_SPRING_GA}:${v}` : `<${REWRITE_SPRING_GA}:version>`] }, source: `OpenRewrite naming convention${v ? ` + Artifactory ${REWRITE_SPRING_GA} (latest release)` : ''}`, note: v ? 'confirm the recipe exists in this rewrite-spring version' : 'rewrite-spring version still to be filled' });
+        handled.add(recipePath);
+        if (v) handled.add(artPath);
+      } else push({ path: recipePath, keys: ['tools', 'rewrite', 'recipes', key, 'recipe'], value: name, source: 'OpenRewrite rewrite-spring naming convention', note: 'confirm the recipe exists in the rewrite-spring version below' });
     }
-    const artPath = `tools.rewrite.recipes.${key}.artifacts`;
-    if (want.has(artPath)) {
+    if (want.has(artPath) && !handled.has(artPath)) {
       const r = await vers(REWRITE_SPRING_GA);
       const v = latestOf(r.versions.filter(isRelease));
       if (v) push({ path: artPath, keys: ['tools', 'rewrite', 'recipes', key, 'artifacts'], value: [`${REWRITE_SPRING_GA}:${v}`], source: `Artifactory ${REWRITE_SPRING_GA} (latest release)` });
