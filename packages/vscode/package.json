@@ -262,6 +262,11 @@
           "type": "string",
           "default": "",
           "description": "Identity recorded for approvals (default: OS user)."
+        },
+        "sbu.nodePath": {
+          "type": "string",
+          "default": "",
+          "description": "Node.js (>= 20.12) used to run the guided wizard in the terminal. Empty: node from PATH (on macOS/Linux VS Code's own runtime is the fallback)."
         }
       }
     },

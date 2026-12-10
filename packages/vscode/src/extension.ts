@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import * as path from 'node:path';
 import { POLICY_CANDIDATES, readUserInputs, writeUserInputs, targetOptions, describeTarget, selectTarget, collectRepoFiles, detectCurrentBoot, ModelSelection, type UserInputsPatch } from '@spring-upgrade/core';
 import { openEngine, describeModels, syncKnowledge } from '@spring-upgrade/core/node';
@@ -21,6 +22,29 @@ function policyFor(root: string): string | undefined {
   const cfg = vscode.workspace.getConfiguration('sbu').get<string>('policyPath');
   if (cfg) return cfg;
   return POLICY_CANDIDATES.some((c) => existsSync(path.join(root, c))) ? undefined : existsSync(path.join(root, MANAGED_POLICY)) ? MANAGED_POLICY : undefined;
+}
+
+/**
+ * The wizard needs a console Node.js. VS Code's own binary (ELECTRON_RUN_AS_NODE) works on macOS/Linux,
+ * but on Windows Code.exe is a GUI-subsystem program and writes nothing to the terminal, so a real
+ * `node` is preferred everywhere: sbu.nodePath, then PATH; the VS Code binary is a non-Windows fallback.
+ */
+function resolveNode(): { exe: string; env: Record<string, string> } | { error: string } {
+  const configured = vscode.workspace.getConfiguration('sbu').get<string>('nodePath')?.trim();
+  const names = process.platform === 'win32' ? ['node.exe', 'node.cmd'] : ['node'];
+  const candidates = configured ? [configured] : (process.env.PATH ?? process.env.Path ?? '').split(path.delimiter).filter(Boolean).flatMap((d) => names.map((n) => path.join(d, n)));
+  for (const exe of candidates) {
+    if (!existsSync(exe) || exe.endsWith('.cmd')) continue;
+    try {
+      const v = execFileSync(exe, ['--version'], { encoding: 'utf8', timeout: 5000, windowsHide: true }).trim();
+      const [maj, min] = v.replace(/^v/, '').split('.').map(Number);
+      if (maj > 20 || (maj === 20 && min >= 12)) return { exe, env: {} };
+      if (configured) return { error: `sbu.nodePath points to Node ${v}; Node >= 20.12 is required.` };
+    } catch { /* try the next candidate */ }
+  }
+  if (configured) return { error: `sbu.nodePath (${configured}) is not a working Node.js executable.` };
+  if (process.platform !== 'win32') return { exe: process.execPath, env: { ELECTRON_RUN_AS_NODE: '1' } };
+  return { error: 'Node.js >= 20.12 was not found on PATH. Install Node.js (22 LTS recommended) or set the sbu.nodePath setting to node.exe, then reload the window.' };
 }
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
@@ -56,7 +80,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   }));
 
   cmd('sbu.wizard', async () => {
-    const env: Record<string, string> = { ELECTRON_RUN_AS_NODE: '1' };
+    const node = resolveNode();
+    if ('error' in node) { vscode.window.showErrorMessage(`Spring Upgrade: ${node.error}`); return; }
+    const env: Record<string, string> = { ...node.env };
     const conf = await secrets.credentials('confluence');
     const art = await secrets.credentials('artifactory');
     if (conf?.token) env.SBU_CONFLUENCE_TOKEN = conf.token;
@@ -64,7 +90,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     const args = [path.join(context.extensionPath, 'out', 'sbu.mjs'), 'wizard', '--repo', root];
     const policy = policyFor(root);
     if (policy) args.push('--policy', policy);
-    const term = vscode.window.createTerminal({ name: 'Spring Upgrade wizard', shellPath: process.execPath, shellArgs: args, cwd: root, env, isTransient: true });
+    const term = vscode.window.createTerminal({ name: 'Spring Upgrade wizard', shellPath: node.exe, shellArgs: args, cwd: root, env, isTransient: true });
     term.show();
     const sub = vscode.window.onDidCloseTerminal((t) => { if (t === term) { sub.dispose(); void controller.refresh(); } });
   });

@@ -83,7 +83,7 @@ Artefacts live in `.spring-upgrade/` (locks, `user-inputs.json`, `state.json`, `
 
 ## VS Code extension
 
-Install `packages/vscode/spring-upgrade-agent-1.0.0.vsix` (Extensions → … → Install from VSIX). In a trusted workspace with a root `pom.xml`, open **Spring Upgrade** in the Activity Bar. `Spring Upgrade: Open guided wizard (terminal)` runs the bundled `sbu wizard` in the integrated terminal (tokens saved with *Set Confluence/Artifactory token* are passed to that process's environment only). `sbu.modelSource = vscode` uses VS Code language models, still restricted by the policy allowlist.
+Install `packages/vscode/spring-upgrade-agent-1.0.0.vsix` (Extensions → … → Install from VSIX). In a trusted workspace with a root `pom.xml`, open **Spring Upgrade** in the Activity Bar. `Spring Upgrade: Open guided wizard (terminal)` runs the bundled `sbu wizard` in the integrated terminal with Node.js ≥ 20.12 from `PATH` or the `sbu.nodePath` setting (required on Windows, where VS Code's own binary cannot write to a terminal) (tokens saved with *Set Confluence/Artifactory token* are passed to that process's environment only). `sbu.modelSource = vscode` uses VS Code language models, still restricted by the policy allowlist.
 
 ## Limitations
 
