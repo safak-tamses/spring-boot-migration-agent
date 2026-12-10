@@ -614,10 +614,16 @@ class Wizard {
   /** Run the engine; on a blocker, offer to review pending approvals one by one (explicit human decisions). */
   private async runLoop(plan: Plan): Promise<RunResult> {
     let result: RunResult | undefined;
+    // runEngine=false shows the menu again without running: used when a re-run would only repeat a failed gate
+    // (a second failure in Fixing STOPs the phase).
+    let runEngine = true;
     for (let round = 0; round < 50; round++) {
       const c = await this.compose(plan);
-      result = await executeRun(this.ctx, c, { kind: 'end' }, { sync: false });
-      this.say(`\n${result.outcome.toUpperCase()}: ${result.message}`);
+      if (runEngine || !result) {
+        result = await executeRun(this.ctx, c, { kind: 'end' }, { sync: false });
+        this.say(`\n${result.outcome.toUpperCase()}: ${result.message}`);
+      }
+      runEngine = true;
       if (result.outcome === 'failed' && this.interactive && result.key && /STOP/.test(result.message)) {
         printBlockers(this.ctx, result);
         const again = await this.p.select<boolean | 'over'>(`\n${result.key} was stopped and rolled back (the attempt is kept on its -failed- branch). What next?`, [
@@ -669,8 +675,12 @@ class Wizard {
       printBlockers(this.ctx, result);
       const action = await this.p.select('\nWhat next?', choices, { default: choices.length - 1 });
       if (action === 'stop') break;
+      if (action === 'rerun' && /phase is Fixing/.test(result.message) && !(await c.git.dirty()).length) {
+        const sure = await this.p.confirm('  No change in the working tree: running again will fail the same gates a second time and STOP the phase (rollback). Run anyway?', { default: false });
+        if (!sure) { runEngine = false; continue; }
+      }
       if (action === 'd4fix') {
-        if (await this.fixJavaxExclusions(plan, c, d4!)) continue;
+        if (!(await this.fixJavaxExclusions(plan, c, d4!))) runEngine = false;
         continue;
       }
       if (action === 'entfix' || action === 'pinfix') {

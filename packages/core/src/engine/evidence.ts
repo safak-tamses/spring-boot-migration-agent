@@ -48,8 +48,22 @@ export class EvidenceStore {
     const src = evidenceDir(key);
     if (!this.fs.exists(src)) return;
     const { promises } = await import('node:fs');
-    const dest = this.fs.abs(`${PATHS.archive}/${key.replace('/', '-')}-${label}`);
     await promises.mkdir(this.fs.abs(PATHS.archive), { recursive: true });
-    await promises.rename(this.fs.abs(src), dest);
+    // Never reuse an archive folder (an earlier attempt or start-over may have produced the same label).
+    const base = `${PATHS.archive}/${key.replace('/', '-')}-${label}`;
+    let rel = base;
+    for (let n = 2; this.fs.exists(rel); n++) rel = `${base}-${n}`;
+    const from = this.fs.abs(src);
+    const dest = this.fs.abs(rel);
+    // Windows: rename fails with EPERM/EBUSY while a scanner or editor holds a handle; retry, then copy + remove.
+    for (let i = 0; i < 5; i++) {
+      try { await promises.rename(from, dest); return; } catch (e) {
+        const code = (e as NodeJS.ErrnoException).code;
+        if (!['EPERM', 'EBUSY', 'EACCES', 'ENOTEMPTY', 'EEXIST'].includes(code ?? '')) throw e;
+        await new Promise((r) => setTimeout(r, 200 * (i + 1)));
+      }
+    }
+    await promises.cp(from, dest, { recursive: true });
+    try { await promises.rm(from, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* copy is the archive; leftovers are overwritten by the next attempt */ }
   }
 }

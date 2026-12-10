@@ -588,7 +588,16 @@ export class Engine {
     }
     const { promises } = await import('node:fs');
     await promises.mkdir(this.s.fs.abs(archive), { recursive: true });
-    const move = async (rel: string) => { if (this.s.fs.exists(rel)) await promises.rename(this.s.fs.abs(rel), this.s.fs.abs(`${archive}/${rel.split('/').pop()}`)); };
+    const move = async (rel: string) => {
+      if (!this.s.fs.exists(rel)) return;
+      const from = this.s.fs.abs(rel);
+      const to = this.s.fs.abs(`${archive}/${rel.split('/').pop()}`);
+      try { await promises.rename(from, to); } catch {
+        // Windows file locks: copy, then remove what can be removed.
+        await promises.cp(from, to, { recursive: true });
+        await promises.rm(from, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => undefined);
+      }
+    };
     for (const rel of [`${RUNTIME_DIR}/evidence`, PATHS.state, PATHS.planLock, PATHS.inputs, PATHS.policyLock, PATHS.reportJson, PATHS.reportMd]) await move(rel);
     if (this.s.fs.exists(PATHS.approvals)) await promises.copyFile(this.s.fs.abs(PATHS.approvals), this.s.fs.abs(`${archive}/approvals.json`));
     await this.s.approvals.archive('J');
