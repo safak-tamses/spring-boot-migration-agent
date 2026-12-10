@@ -3,7 +3,7 @@ import * as path from 'node:path';
 import {
   artifactoryConfig, ARTIFACTORY_ENV, buildReport, cacheManifest, CancelledError, collectRepoFiles, confluenceConfig, CONFLUENCE_ENV, deriveJumps,
   EXIT_CODES, GATE_CONTRACT_VERSION, ga, isPlaceholder, javaReleaseOf, loadPolicyFile, locatePolicy, ModelSelection, neededPolicyPaths, NodeFileSystem,
-  parseJavaRelease, PATHS, resolveEffectiveBoot, type PomFile, selectabilityGaps, suggestPolicyValues, suggestEnterpriseParent, suggestEntLibPins, applyPolicySuggestions, upsertKnowledgeBlock, draftPrechecks, draftSlot, DRAFTABLE_SLOTS, stopsBetween, jumpKey, minorOf, scanInventory, CONFLUENCE_CACHE, type ResolvedInputs, documentedVersions, documentedCloudVersions, KNOWN_CLOUD_TRAINS, type DocumentedVersion, type DocumentedCloudVersion, upsertEntLibPinsBlock, parsePolicy, type PolicySuggestion, previewConfluence, readUserInputs, SbuError, SLOT_IDS, unresolvedPaths, validateUserInputs, writeReport,
+  parseJavaRelease, PATHS, resolveEffectiveBoot, selectabilityGaps, suggestPolicyValues, suggestEnterpriseParent, suggestEntLibPins, applyPolicySuggestions, upsertKnowledgeBlock, draftPrechecks, draftSlot, planExclusions, applyExclusions, PomFile, DRAFTABLE_SLOTS, stopsBetween, jumpKey, minorOf, scanInventory, CONFLUENCE_CACHE, type ResolvedInputs, documentedVersions, documentedCloudVersions, KNOWN_CLOUD_TRAINS, type DocumentedVersion, type DocumentedCloudVersion, upsertEntLibPinsBlock, parsePolicy, type PolicySuggestion, previewConfluence, readUserInputs, SbuError, SLOT_IDS, unresolvedPaths, validateUserInputs, writeReport,
   type Approval, type Composed, type Credentials, type KnowledgeView, type LoadedPolicy, type LocalStart, type ProjectFacts, type RunResult,
   type TargetOption, type UpgradeReport, type UserInputs, type UserInputsPatch,
 } from '@spring-upgrade/core';
@@ -653,6 +653,8 @@ class Wizard {
       if (needDrafts) choices.push({ label: `Draft the missing knowledge (${missingSlots.join(', ')}) from Confluence/policy/project for your approval`, value: 'drafts' });
       const interruptedStep = /step (F\d\.\d+) was interrupted and left uncommitted changes/.exec(result.message)?.[1];
       if (interruptedStep) choices.push({ label: `Discard the unfinished changes of ${interruptedStep} and run it again (sbu recover; shows the files first)`, value: 'recover' });
+      const d4 = /G4\.1[^]*\bD4=\d+/.test(result.message) && result.key ? result.key : undefined;
+      if (d4) choices.push({ label: 'Fix D4: exclude the javax artifacts under the dependencies that bring them (checked with Maven before re-running)', value: 'd4fix' });
       const parentMismatch = /enterprise parent (\S+):(\S+) \(ENT_LIB_PINS ([\d.]+)\) brings Spring Boot ([\w.-]+), but the policy pin for [\d.]+ is ([\w.-]+)/.exec(result.message);
       if (parentMismatch) {
         const [, , pv, minor, brings, pin] = parentMismatch;
@@ -667,6 +669,10 @@ class Wizard {
       printBlockers(this.ctx, result);
       const action = await this.p.select('\nWhat next?', choices, { default: choices.length - 1 });
       if (action === 'stop') break;
+      if (action === 'd4fix') {
+        if (await this.fixJavaxExclusions(plan, c, d4!)) continue;
+        continue;
+      }
       if (action === 'entfix' || action === 'pinfix') {
         const [, , , minor, brings] = parentMismatch!;
         if (action === 'pinfix') {
@@ -712,6 +718,40 @@ class Wizard {
       if (action === 'review') { const decided = await this.reviewApprovals(c, pending); if (!decided) continue; }
     }
     return result!;
+  }
+
+  /** D4 developer fix: add <exclusion>s for javax artifacts, verify with a dependency tree, leave the change uncommitted. */
+  private async fixJavaxExclusions(plan: Plan, c: Composed, key: string): Promise<boolean> {
+    const rules = await c.evidence.artifact<{ violations: { rule: string; ga: string; version: string }[] }>(key, 'F4.6', 'dep-rules.json');
+    const targets = [...new Set((rules?.violations ?? []).filter((v) => v.rule === 'D4').map((v) => v.ga))];
+    if (!targets.length) { this.say('  ! no D4 violation recorded in F4.6'); return false; }
+    const inputs = await c.fs.readJson<ResolvedInputs>(PATHS.inputs);
+    const treeArgs = ['org.apache.maven.plugins:maven-dependency-plugin:3.8.1:tree', '-DoutputType=json', '-DoutputFile=target/sbu-dep-tree.json', '-DappendOutput=false'];
+    const jdk = inputs?.java.target ?? inputs?.java.current;
+    const readTree = async () => { const t = await c.fs.readOptional('target/sbu-dep-tree.json'); return t ? JSON.parse(t) : undefined; };
+    let tree = await readTree();
+    if (!tree) { await c.maven.run(treeArgs, { jdk, signal: this.ctx.signal, timeoutMs: 900000 }); tree = await readTree(); }
+    if (!tree) { this.say('  ! dependency tree could not be produced'); return false; }
+    const pomText = await c.fs.read('pom.xml');
+    const pom = new PomFile('pom.xml', pomText);
+    const ex = planExclusions(pom, tree, targets);
+    for (const a of ex.add) this.say(`  + exclude ${a.exclude} from ${a.direct}`);
+    for (const n of ex.notFixable) this.say(`  ? ${n.ga}: ${n.reason}`);
+    if (!ex.add.length) return false;
+    if (!(await this.p.confirm('  Write these exclusions to pom.xml? (left uncommitted; the engine commits it as your manual fix)', { default: true }))) return false;
+    await c.fs.write('pom.xml', applyExclusions(pom, ex.add).text);
+    this.say('  checking the dependency tree with Maven…');
+    const r = await c.maven.run(treeArgs, { jdk, signal: this.ctx.signal, timeoutMs: 900000 });
+    const after = r.code === 0 ? await readTree() : undefined;
+    type N = { groupId?: string; artifactId?: string; children?: N[] };
+    const has = (n: N, t: string): boolean => (n.children ?? []).some((x) => `${x.groupId}:${x.artifactId}` === t || has(x, t));
+    const still = after ? targets.filter((t) => has(after as N, t)) : targets;
+    if (still.length) {
+      this.say(`  ! still resolved after the change: ${still.join(', ')}${r.code !== 0 ? ' (dependency:tree failed)' : ''}. Not re-running (a second gate failure would STOP the phase); fix it further, then choose "run again".`);
+      return false;
+    }
+    this.say('  verified: the javax artifacts are gone from the dependency tree; re-running the phase.');
+    return true;
   }
 
   private async reviewApprovals(c: Composed, pending: Approval[]): Promise<number> {

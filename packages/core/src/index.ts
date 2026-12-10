@@ -11,6 +11,7 @@ export * from './policy/suggest.js';
 export { PomFile, ga } from './pom/pom-file.js';
 export { bootRefOf, BOOT_BOM, CLOUD_BOM, type BootRef } from './pom/boot.js';
 export { collectRepoFiles, type RepoFiles } from './pom/reactor.js';
+export { planExclusions, applyExclusions, type ExclusionPlan } from './pom/exclusions.js';
 export { parseEffectivePom, resolveEffectiveBoot, type EffectiveBoot, type EffectiveProject } from './pom/effective.js';
 export * from './targets/index.js';
 export * from './artifactory/catalog.js';
