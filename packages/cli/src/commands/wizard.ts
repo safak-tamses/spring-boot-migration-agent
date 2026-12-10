@@ -1,9 +1,9 @@
-import { existsSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import * as path from 'node:path';
 import {
   artifactoryConfig, ARTIFACTORY_ENV, buildReport, cacheManifest, CancelledError, collectRepoFiles, confluenceConfig, CONFLUENCE_ENV, deriveJumps,
   EXIT_CODES, GATE_CONTRACT_VERSION, ga, isPlaceholder, javaReleaseOf, loadPolicyFile, locatePolicy, ModelSelection, neededPolicyPaths, NodeFileSystem,
-  parseJavaRelease, PATHS, resolveEffectiveBoot, type PomFile, previewConfluence, readUserInputs, SbuError, SLOT_IDS, unresolvedPaths, validateUserInputs, writeReport,
+  parseJavaRelease, PATHS, resolveEffectiveBoot, type PomFile, selectabilityGaps, suggestPolicyValues, suggestEnterpriseParent, suggestEntLibPins, applyPolicySuggestions, upsertEntLibPinsBlock, parsePolicy, type PolicySuggestion, previewConfluence, readUserInputs, SbuError, SLOT_IDS, unresolvedPaths, validateUserInputs, writeReport,
   type Approval, type Composed, type Credentials, type KnowledgeView, type LoadedPolicy, type LocalStart, type ProjectFacts, type RunResult,
   type TargetOption, type UpgradeReport, type UserInputs, type UserInputsPatch,
 } from '@spring-upgrade/core';
@@ -55,7 +55,7 @@ class Wizard {
   private head(n: number, t: string): void { this.say(`\n[${n}/9] ${t}`); }
 
   async run(): Promise<number> {
-    this.say('Spring Boot upgrade wizard — guided front-end for the sbu engine. Ctrl+C cancels; nothing is written before your final confirmation.');
+    this.say('Spring Boot upgrade wizard — guided front-end for the sbu engine. Ctrl+C cancels; nothing is written before your final confirmation, except policy/knowledge values you approve one by one.');
     if (GATE_CONTRACT_VERSION < 2) throw new SbuError('STATE', 'core gate contract is older than v2 (known G1.2/G2.2/G3.1/G4.1/G6.1 discrepancies); the wizard refuses to run');
     const plan = { confluence: { status: '' }, artifactory: { status: '' }, patch: {}, model: { kind: 'none', reason: '' }, modelLabel: '', knowledge: '' } as unknown as Plan;
 
@@ -80,7 +80,7 @@ class Wizard {
     // 4. inspect + inputs
     this.head(4, 'Project inspection and required inputs');
     const ui = await readUserInputs(c.fs);
-    const inspected = await inspectProject(c);
+    let inspected = await inspectProject(c);
     const rootJava = parseJavaRelease(javaReleaseOf(repo.poms[0]!));
     const branch = await c.git.currentBranch();
     this.say(table([
@@ -113,12 +113,40 @@ class Wizard {
     this.head(5, 'Guidance and version preview (read-only)');
     await this.previewConfluence(plan, c);
     const merged: UserInputs = { ...ui, ...plan.patch, version: 1 };
-    const t = await loadTargets(c, { refresh: !!c.catalog.configured, save: false, signal: this.ctx.signal, declaredCurrent: merged.declaredCurrentBoot });
+    let t = await loadTargets(c, { refresh: !!c.catalog.configured, save: false, signal: this.ctx.signal, declaredCurrent: merged.declaredCurrentBoot });
     for (const w of t.warnings) this.say(`  ! ${w}`);
     this.say(`  Artifactory: ${t.catalog.configured ? `${c.artifactory!.baseUrl}/${c.artifactory!.repository}` : 'not configured — availability unknown'}`);
+    const currentBoot = inspected.current.version ?? merged.declaredCurrentBoot;
+    if (currentBoot) {
+      // Policy values the target list needs (enterprise parent, exact pins): looked up, then approved by a human.
+      const pre = suggestEnterpriseParent(plan.policy.policy, repo.poms[0]!, !!effectiveBoot);
+      const gaps = selectabilityGaps(plan.policy.policy, currentBoot, inspected.usesCloud);
+      const found = gaps.target && gaps.missing.length ? await suggestPolicyValues(plan.policy.policy, currentBoot, gaps.target, gaps.missing, { catalog: t.catalog, signal: this.ctx.signal }) : { suggestions: [], unresolved: [] };
+      const approved = await this.approveSuggestions(`Policy values the target list needs (stops up to ${gaps.target ?? '-'})`, [...pre, ...found.suggestions], found.unresolved);
+      if (approved.length) {
+        await this.writePolicy(plan, approved);
+        c = await this.compose(plan);
+        inspected = await inspectProject(c);
+        t = await loadTargets(c, { refresh: false, save: false, signal: this.ctx.signal, declaredCurrent: merged.declaredCurrentBoot });
+      }
+    }
     plan.target = await this.chooseTarget(t.options, merged.targetBoot);
     plan.patch.targetBoot = plan.target.minor;
     this.say(table(plan.target.jumps.map((j) => ['  ' + j.id, j.key, j.pin ?? '-', `Java ${j.java ?? '?'}`, j.cloud ? `Cloud ${j.cloud}` : '', j.recipe ?? '-']), ['  jump', 'path', 'exact pin', 'java', 'cloud', 'recipe']));
+    if (currentBoot) {
+      const gaps = this.policyGaps(plan, inspected, rootJava, repo);
+      if (gaps.missing.length) {
+        const sug = await suggestPolicyValues(plan.policy.policy, currentBoot, plan.target.minor, gaps.missing, { catalog: t.catalog, signal: this.ctx.signal });
+        const approved = await this.approveSuggestions(`Policy values ${currentBoot} → ${plan.target.minor} still needs`, sug.suggestions, sug.unresolved);
+        if (approved.length) {
+          await this.writePolicy(plan, approved);
+          c = await this.compose(plan);
+          t = await loadTargets(c, { refresh: false, save: false, signal: this.ctx.signal, declaredCurrent: merged.declaredCurrentBoot });
+          plan.target = t.options.find((o) => o.minor === plan.target!.minor) ?? plan.target;
+        }
+      }
+      if (inspected.current.refs.some((r) => r.kind === 'enterprise-parent')) await this.entLibPins(plan, c, repo.poms[0]!, currentBoot, t.catalog);
+    }
     this.checkPolicyNeeds(plan, inspected, rootJava, repo);
 
     // 6. model
@@ -330,9 +358,9 @@ class Wizard {
     return picked;
   }
 
-  private checkPolicyNeeds(plan: Plan, inspected: Awaited<ReturnType<typeof inspectProject>>, java: number | undefined, repo: Awaited<ReturnType<typeof collectRepoFiles>>): void {
+  private policyGaps(plan: Plan, inspected: Awaited<ReturnType<typeof inspectProject>>, java: number | undefined, repo: Awaited<ReturnType<typeof collectRepoFiles>>): { problems: string[]; missing: string[]; checked: number } {
     const current = inspected.current.version ?? plan.patch.declaredCurrentBoot;
-    if (!current || !plan.target) return;
+    if (!current || !plan.target) return { problems: [], missing: [], checked: 0 };
     const facts: ProjectFacts = {
       usesCloud: inspected.usesCloud, configServer: false, configClient: false, sleuth: false, springfox: false,
       enterpriseParent: inspected.current.refs.some((r) => r.kind === 'enterprise-parent'), localStart: !!plan.patch.localStart?.possible,
@@ -341,11 +369,75 @@ class Wizard {
     };
     const pctx = { policy: plan.policy, inputs: { java: { current: java } } as never, knowledge: { get: () => undefined, bound: () => false, stale: () => [], hash: '' } as unknown as KnowledgeView, facts };
     const { jumps, problems } = deriveJumps(pctx, current, plan.target.minor);
-    const missing = unresolvedPaths(pctx, neededPolicyPaths(pctx, jumps));
-    const all = [...problems, ...missing.map((m) => `policy ${m} is missing or a placeholder`)];
-    if (all.length) throw new SbuError('POLICY_INVALID', `the approved policy cannot support ${current} → ${plan.target.minor} yet:\n  - ${all.join('\n  - ')}\nFill these with approved values in ${plan.policy.path}; the wizard never invents pins, recipes or JDK paths.`);
-    this.say(`  policy covers every value this path needs (${neededPolicyPaths(pctx, jumps).length} checked)`);
+    const needed = neededPolicyPaths(pctx, jumps);
+    return { problems, missing: unresolvedPaths(pctx, needed), checked: needed.length };
   }
+
+  private checkPolicyNeeds(plan: Plan, inspected: Awaited<ReturnType<typeof inspectProject>>, java: number | undefined, repo: Awaited<ReturnType<typeof collectRepoFiles>>): void {
+    const current = inspected.current.version ?? plan.patch.declaredCurrentBoot;
+    if (!current || !plan.target) return;
+    const { problems, missing, checked } = this.policyGaps(plan, inspected, java, repo);
+    const all = [...problems, ...missing.map((m) => `policy ${m} is missing or a placeholder`)];
+    if (all.length) throw new SbuError('POLICY_INVALID', `the approved policy cannot support ${current} → ${plan.target.minor} yet:\n  - ${all.join('\n  - ')}\nFill these with approved values in ${plan.policy.path} (or approve the looked-up suggestions); the wizard never writes a value you did not approve.`);
+    this.say(`  policy covers every value this path needs (${checked} checked)`);
+  }
+
+  /** Show looked-up values with their source; only values a human approves are returned. */
+  private async approveSuggestions(title: string, list: PolicySuggestion[], unresolved: { path: string; reason: string }[]): Promise<PolicySuggestion[]> {
+    if (!list.length && !unresolved.length) return [];
+    const fmt = (v: unknown) => typeof v === 'string' ? v : JSON.stringify(v);
+    this.say(`  ${title}:`);
+    if (list.length) this.say(table(list.map((x) => ['  ' + x.path, fmt(x.value), x.source + (x.note ? ` — ${x.note}` : '')]), ['  policy path', 'suggested value', 'source']));
+    for (const u of unresolved) this.say(`  ? ${u.path}: ${u.reason}`);
+    if (!list.length) return [];
+    if (!this.interactive) { this.say('  suggestions are not applied without a human decision (run the wizard in a terminal or edit the policy).'); return []; }
+    const mode = await this.p.select('Write suggested values to the policy? Each written value is recorded with your name.', [
+      { label: 'Review each value', value: 'each' as const },
+      { label: 'Approve all listed values', value: 'all' as const },
+      { label: 'Skip — I will edit the policy myself', value: 'none' as const },
+    ]);
+    if (mode === 'none') return [];
+    if (mode === 'all') return list;
+    const out: PolicySuggestion[] = [];
+    for (const x of list) {
+      const ok = await this.p.select(`${x.path} = ${fmt(x.value)}  (${x.source})`, [{ label: 'Approve', value: true }, { label: 'Reject', value: false }]);
+      if (ok) out.push(x);
+    }
+    return out;
+  }
+
+  private async writePolicy(plan: Plan, approved: PolicySuggestion[]): Promise<void> {
+    const file = plan.policy.path;
+    const next = applyPolicySuggestions(readFileSync(file, 'utf8'), approved, `approved by ${this.ctx.decider()} on ${new Date().toISOString().slice(0, 10)} (sbu wizard)`);
+    parsePolicy(next, file); // validates; throws before anything is written
+    writeFileSync(file, next);
+    plan.policy = loadPolicyFile(file);
+    this.say(`  policy updated: ${approved.length} approved value(s) written to ${path.relative(plan.root, file) || file} (sha256 ${plan.policy.hash.slice(0, 12)})`);
+  }
+
+  /** ENT_LIB_PINS proposal from Artifactory; written as a knowledge source, used only after propose → approve → lock. */
+  private async entLibPins(plan: Plan, c: Composed, rootPom: PomFile, current: string, catalog: Awaited<ReturnType<typeof loadTargets>>['catalog']): Promise<void> {
+    if (c.knowledge.bound('ENT_LIB_PINS')) return;
+    const items = (await c.knowledgeSession.items()).filter((i) => i.slot === 'ENT_LIB_PINS');
+    const complete = items.find((i) => !i.issues.length && !/"(<[^"]*>|\?)"/.test(JSON.stringify(i.content)));
+    if (complete) return;
+    const sug = await suggestEntLibPins(plan.policy.policy, rootPom, current, plan.target!.minor, { catalog, signal: this.ctx.signal });
+    if (!sug) return;
+    this.say('  ENT_LIB_PINS (enterprise parent and library versions per Boot minor) — suggested from Artifactory:');
+    this.say(JSON.stringify(sug.content, null, 2).split('\n').map((l) => '    ' + l).join('\n'));
+    for (const u of sug.unresolved) this.say(`  ? ${u}`);
+    if (!this.interactive) return;
+    const ok = await this.p.select('Write this ENT_LIB_PINS block to the knowledge file? It still needs knowledge approval and lock before the run uses it.', [{ label: 'Write it', value: true }, { label: 'Skip', value: false }]);
+    if (!ok) return;
+    const existing = items.map((i) => i.source).find((src) => !src.startsWith('.spring-upgrade/cache/') && c.fs.exists(src));
+    const rel = existing ?? (c.fs.exists('knowledge') ? 'knowledge/upgrade-knowledge.md' : '.spring-upgrade/knowledge/upgrade-knowledge.md');
+    const abs = path.join(plan.root, rel);
+    mkdirSync(path.dirname(abs), { recursive: true });
+    const before = existsSync(abs) ? readFileSync(abs, 'utf8') : '# Upgrade knowledge\n';
+    writeFileSync(abs, upsertEntLibPinsBlock(before, sug.content, `suggested from Artifactory, written by ${this.ctx.decider()} on ${new Date().toISOString().slice(0, 10)} (sbu wizard)`));
+    this.say(`  ENT_LIB_PINS written to ${rel}; the wizard asks for its approval and lock before the run.`);
+  }
+
 
   private async chooseModel(plan: Plan, c: Composed): Promise<void> {
     const mode = plan.policy.policy.llm?.mode ?? 'off';

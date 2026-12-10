@@ -7,6 +7,7 @@ export * from './policy/types.js';
 export { parsePolicy, validatePolicy, isPlaceholder, policyValue } from './policy/load.js';
 export { locatePolicy, loadPolicyFile, POLICY_CANDIDATES } from './policy/locate.js';
 export { stopsBetween, javaFor } from './policy/chain.js';
+export * from './policy/suggest.js';
 export { PomFile, ga } from './pom/pom-file.js';
 export { bootRefOf, BOOT_BOM, CLOUD_BOM, type BootRef } from './pom/boot.js';
 export { collectRepoFiles, type RepoFiles } from './pom/reactor.js';

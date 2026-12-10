@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import * as path from 'node:path';
 import { main, helpText } from '../src/main.js';
 import { captureIo, composeWith, effectivePomFor, ENTERPRISE_POM, FakeRunner, fakeHttp, policyYaml, project, ScriptedPrompter } from './harness.js';
@@ -147,7 +147,7 @@ test('accepted confirmation writes only user-inputs.json fields and runs the rea
 
 test('approvals reviewed in the wizard are explicit human decisions recorded with the decider', async () => {
   const root = project();
-  const cap = captureIo(root, { SBU_DECIDER: 'alice' });
+  const cap = captureIo(root, { SBU_DECIDER: 'alice', SBU_ARTIFACTORY_TOKEN: 'art-token-123' });
   const runner = new FakeRunner();
   // F0.2 with fake Maven has no effective POM -> conflict (blocked without approvals); propose knowledge is offered when sources exist
   const { mkdirSync, writeFileSync } = await import('node:fs');
@@ -205,7 +205,7 @@ test('enterprise parent: the current Boot version comes from the effective POM i
   const runner = new FakeRunner();
   runner.effectivePom = effectivePomFor('3.3.2');
   const cap = captureIo(root);
-  const p = new ScriptedPrompter([{ text: root }, NO_LOCAL, { select: /3\.5/ }, { confirm: false }]);
+  const p = new ScriptedPrompter([{ text: root }, NO_LOCAL, { select: /^Skip/ }, { select: /3\.5/ }, { confirm: false }]);
   const code = await main(['wizard'], cap.io, { prompter: p, compose: composeWith(runner) });
   assert.equal(code, 0, cap.text());
   assert.equal(p.remaining, 0);
@@ -226,4 +226,68 @@ test('enterprise parent: when Maven cannot resolve the effective POM the wizard 
   assert.equal(code, 0, cap.text());
   assert.equal(p.remaining, 0);
   assert.match(cap.text(), /effective POM: help:effective-pom failed/);
+});
+
+test('missing policy values are looked up in Artifactory and written only after approval, with an audit comment', async () => {
+  const pom = ENTERPRISE_POM.replace('</properties>', `</properties>
+    <dependencyManagement><dependencies>
+      <dependency><groupId>com.corp.tools</groupId><artifactId>micro-tools</artifactId><version>3.3.2-LIV-7</version><type>pom</type><scope>import</scope></dependency>
+    </dependencies></dependencyManagement>`);
+  const root = project({
+    pom,
+    policy: (j) => policyYaml(j)
+      .replace('"3.5": "3.5.16"', '"3.5": "<approved 3.5.x>"')
+      .replace('plugin: "6.46.1"', 'plugin: "<rewrite-maven-plugin version>"')
+      .replace('"3.4->3.5": { recipe: "R35", artifacts: ["org.openrewrite.recipe:rewrite-spring:6.37.1"] }', '"3.4->3.5": { recipe: "<recipe>", artifacts: ["<org.openrewrite.recipe:rewrite-spring:version>"] }')
+      + 'artifactory: { baseUrl: "https://art.example", repository: "libs" }\n',
+  });
+  const meta: Record<string, string[]> = {
+    'org/springframework/boot/spring-boot-dependencies': ['3.4.13', '3.5.0-RC1', '3.5.15', '3.5.16'],
+    'org/openrewrite/maven/rewrite-maven-plugin': ['6.45.0', '6.46.1', '6.47.0-SNAPSHOT'],
+    'org/openrewrite/recipe/rewrite-spring': ['6.36.0', '6.37.1'],
+    'com/corp/pom/root-pom-spring-boot': ['3.3.2-SNAPSHOT', '3.4.13', '3.5.16'],
+    'com/corp/tools/micro-tools': ['3.3.2-LIV-7', '3.4.13-LIV-2', '3.5.16-LIV-1', '3.5.16-LIV-3'],
+  };
+  const http = async (url: string) => {
+    const key = Object.keys(meta).find((k) => url.includes(`/libs/${k}/maven-metadata.xml`));
+    return key ? { status: 200, text: `<metadata><versioning><versions>${meta[key]!.map((v) => `<version>${v}</version>`).join('')}</versions></versioning></metadata>` } : { status: 404, text: '' };
+  };
+  const runner = new FakeRunner();
+  runner.effectivePom = effectivePomFor('3.3.2');
+  const cap = captureIo(root, { SBU_DECIDER: 'alice', SBU_ARTIFACTORY_TOKEN: 'art-token-123' });
+  const p = new ScriptedPrompter([
+    { text: root }, NO_LOCAL,
+    { select: /Approve all/ },            // enterprise parent, groups, allowSnapshots, boot pin 3.5, recipe 3.4->3.5
+    { select: /3\.5/ },                   // target
+    { select: /Review each/ },            // plugin, artifacts
+    { select: /Approve/ }, { select: /Reject/ },
+    { select: /^Skip/ },                  // ENT_LIB_PINS: not now
+  ]);
+  const code = await main(['wizard'], cap.io, { prompter: p, compose: composeWith(runner, { http }) });
+  assert.equal(code, 1, 'the rejected artifact keeps the policy incomplete');
+  assert.match(cap.text(), /policy tools\.rewrite\.recipes\.3\.4->3\.5\.artifacts is missing or a placeholder/);
+  const policy = readFileSync(path.join(root, 'policy.yaml'), 'utf8');
+  assert.match(policy, /"3\.5": "3\.5\.16"/);
+  assert.match(policy, /plugin: "6\.46\.1"/);
+  assert.match(policy, /^# boot\.pins\.3\.5 = 3\.5\.16 \(Artifactory org\.springframework\.boot:spring-boot-dependencies \(latest 3\.5\.x release\)\); approved by alice/m);
+  assert.match(policy, /^# tools\.rewrite\.plugin = 6\.46\.1 .*approved by alice/m);
+  assert.match(policy, /UpgradeSpringBoot_3_5/);
+  assert.match(policy, /com\.corp\.pom:root-pom-spring-boot/);
+  assert.match(policy, /allowSnapshots: true/);
+  assert.match(policy, /<org\.openrewrite\.recipe:rewrite-spring:version>/, 'rejected value untouched');
+  assert.equal(p.remaining, 0);
+  // second run: approve the artifact; ENT_LIB_PINS is proposed from Artifactory and written as a knowledge source
+  const p2 = new ScriptedPrompter([
+    { text: root }, NO_LOCAL, { select: /3\.5/ },
+    { select: /Approve all/ }, { select: /Write it/ }, { confirm: false },
+  ]);
+  const cap2 = captureIo(root, { SBU_DECIDER: 'alice', SBU_ARTIFACTORY_TOKEN: 'art-token-123' });
+  const code2 = await main(['wizard'], cap2.io, { prompter: p2, compose: composeWith(runner, { http }) });
+  assert.equal(code2, 0, cap2.text());
+  assert.equal(p2.remaining, 0);
+  assert.match(readFileSync(path.join(root, 'policy.yaml'), 'utf8'), /rewrite-spring:6\.37\.1/);
+  const knowledge = readFileSync(path.join(root, '.spring-upgrade/knowledge/upgrade-knowledge.md'), 'utf8');
+  assert.match(knowledge, /<!-- slot: ENT_LIB_PINS -->/);
+  const json = JSON.parse(/```json\n([\s\S]*?)```/.exec(knowledge)![1]!);
+  assert.deepEqual(json, { parent: { ga: 'com.corp.pom:root-pom-spring-boot', pins: { '3.3': '3.3.2-SNAPSHOT', '3.4': '3.4.13', '3.5': '3.5.16' } }, libraries: { 'com.corp.tools:micro-tools': { '3.3': '3.3.2-LIV-7', '3.4': '3.4.13-LIV-2', '3.5': '3.5.16-LIV-3' } } });
 });

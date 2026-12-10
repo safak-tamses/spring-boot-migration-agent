@@ -1,0 +1,227 @@
+import { isMap, isSeq, parseDocument, visit } from 'yaml';
+import type { VersionCatalog } from '../artifactory/catalog.js';
+import { ga, type PomFile } from '../pom/pom-file.js';
+import { compareMinors, compareVersions, jumpKey, minorOf } from '../util/version.js';
+import { isPlaceholder } from './load.js';
+import { stopsBetween } from './chain.js';
+import type { Policy } from './types.js';
+
+/**
+ * Policy suggestions: values looked up from the configured Artifactory catalogue (or well-known
+ * naming conventions) for policy paths the plan needs but the policy leaves empty or as a placeholder.
+ * A suggestion is never applied by itself — a human approves each value before it is written.
+ */
+export interface PolicySuggestion {
+  /** Dotted display path, e.g. boot.pins.3.5 */
+  path: string;
+  /** YAML key path (minor keys like "3.5" stay whole). */
+  keys: string[];
+  value: unknown;
+  source: string;
+  note?: string;
+}
+
+export interface SuggestionResult { suggestions: PolicySuggestion[]; unresolved: { path: string; reason: string }[] }
+
+export const BOOT_BOM_GA = 'org.springframework.boot:spring-boot-dependencies';
+export const REWRITE_PLUGIN_GA = 'org.openrewrite.maven:rewrite-maven-plugin';
+export const REWRITE_SPRING_GA = 'org.openrewrite.recipe:rewrite-spring';
+export const CLOUD_BOM_GA = 'org.springframework.cloud:spring-cloud-dependencies';
+const BOOT_STARTER_PARENT = 'org.springframework.boot:spring-boot-starter-parent';
+
+/** Spring Cloud release train per Boot minor (spring.io compatibility table). Unknown minors are not guessed. */
+export const KNOWN_CLOUD_TRAINS: Record<string, string> = {
+  '2.6': '2021.0', '2.7': '2021.0', '3.0': '2022.0', '3.1': '2022.0', '3.2': '2023.0', '3.3': '2023.0', '3.4': '2024.0', '3.5': '2025.0', '4.0': '2025.1',
+};
+
+const PRE_RELEASE = /SNAPSHOT|[.-](M|RC|alpha|beta|CR)\d*\b/i;
+export const isRelease = (v: string): boolean => !PRE_RELEASE.test(v);
+const latestOf = (versions: string[]): string | undefined => [...versions].sort(compareVersions).pop();
+
+function missingValue(v: unknown): boolean {
+  return v === undefined || v === null || v === '' || isPlaceholder(v) || (Array.isArray(v) && (v.length === 0 || v.some(isPlaceholder)));
+}
+
+export function recipeNameFor(to: string): string | undefined {
+  const [maj, min] = to.split('.');
+  if (maj === '3' || maj === '4') return `org.openrewrite.java.spring.boot${maj}.UpgradeSpringBoot_${maj}_${min}`;
+  return undefined;
+}
+
+interface Lookup { catalog: VersionCatalog; signal?: AbortSignal; refresh?: boolean }
+
+async function versionsOf(l: Lookup, gaKey: string): Promise<{ versions: string[]; error?: string }> {
+  if (!l.catalog.configured) return { versions: l.catalog.cached(gaKey)?.versions ?? [], error: l.catalog.cached(gaKey) ? undefined : 'Artifactory is not configured or has no credentials' };
+  try { return { versions: (await l.catalog.get(gaKey, { refresh: l.refresh, signal: l.signal }))?.versions ?? [] }; }
+  catch (e) { return { versions: l.catalog.cached(gaKey)?.versions ?? [], error: (e as Error).message }; }
+}
+
+/**
+ * Values that decide whether targets are selectable at all (exact pins, recipe names, Cloud trains) for every stop
+ * up to the highest allowed target: these must be settled before the target list is meaningful.
+ */
+export function selectabilityGaps(policy: Policy, current: string, usesCloud: boolean): { target?: string; missing: string[] } {
+  const targets = policy.chain.allowedTargets.filter((m) => policy.chain.stops.includes(m) && compareMinors(m, minorOf(current)) > 0).sort(compareMinors);
+  const target = targets[targets.length - 1];
+  if (!target) return { missing: [] };
+  const missing: string[] = [];
+  let from = minorOf(current);
+  for (const to of stopsBetween(policy, current, target)) {
+    const key = jumpKey(from, to);
+    if (missingValue(policy.boot.pins[to])) missing.push(`boot.pins.${to}`);
+    if (missingValue(policy.tools.rewrite.recipes[key]?.recipe)) missing.push(`tools.rewrite.recipes.${key}.recipe`);
+    if (usesCloud && missingValue(policy.cloud?.trains?.[to]?.version)) missing.push(`cloud.trains.${to}.version`);
+    from = to;
+  }
+  return { target, missing };
+}
+
+/**
+ * Suggestions for the paths a concrete path current → target still misses (rewrite plugin/recipes, Cloud trains, Boot pins).
+ * `missing` is the planner's list of unresolved paths (neededPolicyPaths ∩ unresolvedPaths).
+ */
+export async function suggestPolicyValues(policy: Policy, current: string, target: string, missing: string[], l: Lookup): Promise<SuggestionResult> {
+  const out: SuggestionResult = { suggestions: [], unresolved: [] };
+  const want = new Set(missing);
+  const stops = stopsBetween(policy, current, target);
+  const cache: Record<string, Promise<{ versions: string[]; error?: string }>> = {};
+  const vers = (g: string) => (cache[g] ??= versionsOf(l, g));
+  const handled = new Set<string>();
+  const push = (s: PolicySuggestion) => { out.suggestions.push(s); handled.add(s.path); };
+  const fail = (path: string, reason: string) => { out.unresolved.push({ path, reason }); handled.add(path); };
+
+  if (want.has('tools.rewrite.plugin')) {
+    const r = await vers(REWRITE_PLUGIN_GA);
+    const v = latestOf(r.versions.filter(isRelease));
+    if (v) push({ path: 'tools.rewrite.plugin', keys: ['tools', 'rewrite', 'plugin'], value: v, source: `Artifactory ${REWRITE_PLUGIN_GA} (latest release)` });
+    else fail('tools.rewrite.plugin', r.error ?? `${REWRITE_PLUGIN_GA} not found in Artifactory`);
+  }
+  let from = minorOf(current);
+  for (const to of stops) {
+    const key = jumpKey(from, to);
+    const pinPath = `boot.pins.${to}`;
+    if (want.has(pinPath)) {
+      const r = await vers(BOOT_BOM_GA);
+      const v = latestOf(r.versions.filter((x) => minorOf(x) === to && isRelease(x)));
+      if (v) push({ path: pinPath, keys: ['boot', 'pins', to], value: v, source: `Artifactory ${BOOT_BOM_GA} (latest ${to}.x release)` });
+      else fail(pinPath, r.error ?? `no ${to}.x release in Artifactory`);
+    }
+    const recipePath = `tools.rewrite.recipes.${key}.recipe`;
+    if (want.has(recipePath)) {
+      const name = recipeNameFor(to);
+      if (name) push({ path: recipePath, keys: ['tools', 'rewrite', 'recipes', key, 'recipe'], value: name, source: 'OpenRewrite rewrite-spring naming convention', note: 'confirm the recipe exists in the rewrite-spring version below' });
+      else fail(recipePath, `no OpenRewrite recipe convention for Boot ${to}`);
+    }
+    const artPath = `tools.rewrite.recipes.${key}.artifacts`;
+    if (want.has(artPath)) {
+      const r = await vers(REWRITE_SPRING_GA);
+      const v = latestOf(r.versions.filter(isRelease));
+      if (v) push({ path: artPath, keys: ['tools', 'rewrite', 'recipes', key, 'artifacts'], value: [`${REWRITE_SPRING_GA}:${v}`], source: `Artifactory ${REWRITE_SPRING_GA} (latest release)` });
+      else fail(artPath, r.error ?? `${REWRITE_SPRING_GA} not found in Artifactory`);
+    }
+    const cloudPath = `cloud.trains.${to}.version`;
+    if (want.has(cloudPath)) {
+      const declared = policy.cloud?.trains?.[to]?.train;
+      const train = declared && !isPlaceholder(declared) ? declared : KNOWN_CLOUD_TRAINS[to];
+      if (!train) fail(cloudPath, `no known Spring Cloud train for Boot ${to}; set cloud.trains."${to}" from the Spring Cloud compatibility table`);
+      else {
+        const r = await vers(CLOUD_BOM_GA);
+        const v = latestOf(r.versions.filter((x) => x.startsWith(`${train}.`) && isRelease(x)));
+        if (!v) fail(cloudPath, r.error ?? `no ${train}.x release of ${CLOUD_BOM_GA} in Artifactory`);
+        else push({ path: `cloud.trains.${to}`, keys: ['cloud', 'trains', to], value: { ...(policy.cloud?.trains?.[to]?.minimum ? { minimum: policy.cloud.trains[to]!.minimum } : {}), train, version: v }, source: `Artifactory ${CLOUD_BOM_GA} (latest ${train}.x release${declared ? '' : '; train from the Spring Cloud compatibility table'})` });
+        handled.add(cloudPath);
+      }
+    }
+    from = to;
+  }
+  for (const m of missing) if (!handled.has(m)) out.unresolved.push({ path: m, reason: m.startsWith('java.jdkHomes') ? 'a local JDK installation path; set it to the approved JDK on this machine' : 'no lookup source; fill it from the approved documentation' });
+  return out;
+}
+
+/** Enterprise parent that supplies Boot but is not declared in policy enterprise.parents (plus the SNAPSHOT decision it implies). */
+export function suggestEnterpriseParent(policy: Policy, rootPom: PomFile, bootResolvedThroughParent: boolean): PolicySuggestion[] {
+  const parent = rootPom.parent();
+  if (!parent || !bootResolvedThroughParent || ga(parent) === BOOT_STARTER_PARENT) return [];
+  const out: PolicySuggestion[] = [];
+  const parents = policy.enterprise?.parents ?? [];
+  if (!parents.includes(ga(parent))) {
+    out.push({ path: 'enterprise.parents', keys: ['enterprise', 'parents'], value: [...parents, ga(parent)], source: `root pom.xml parent ${ga(parent)}:${parent.version}`, note: 'Boot is inherited through this parent; upgrades then bump the parent version' });
+    if (!policy.enterprise?.groups?.length) {
+      const group = parent.groupId.split('.').slice(0, 2).join('.');
+      out.push({ path: 'enterprise.groups', keys: ['enterprise', 'groups'], value: [group], source: `group of parent ${ga(parent)}` });
+    }
+  }
+  if (parent.version && /SNAPSHOT/i.test(parent.version) && !policy.enterprise?.allowSnapshots) {
+    out.push({ path: 'enterprise.allowSnapshots', keys: ['enterprise', 'allowSnapshots'], value: true, source: `parent version ${parent.version} is a SNAPSHOT`, note: 'approve only if your organisation allows SNAPSHOT parents' });
+  }
+  return out;
+}
+
+export interface EntLibPinsSuggestion { content: { parent: { ga: string; pins: Record<string, string> }; libraries: Record<string, Record<string, string>> }; sources: string[]; unresolved: string[] }
+
+/**
+ * ENT_LIB_PINS knowledge proposal: per Boot minor on the path, the enterprise parent and enterprise BOM
+ * versions whose version starts with that minor (e.g. 3.5.x, 3.5.x-LIV-nnn). Written as a knowledge *source*;
+ * it is only used after the normal propose → approve → lock flow.
+ */
+export async function suggestEntLibPins(policy: Policy, rootPom: PomFile, current: string, target: string, l: Lookup): Promise<EntLibPinsSuggestion | undefined> {
+  const parent = rootPom.parent();
+  if (!parent || ga(parent) === BOOT_STARTER_PARENT) return undefined;
+  const curMinor = minorOf(current);
+  const minors = stopsBetween(policy, current, target);
+  const allowSnap = !!policy.enterprise?.allowSnapshots;
+  const groups = policy.enterprise?.groups?.length ? policy.enterprise.groups : [parent.groupId.split('.').slice(0, 2).join('.')];
+  const pick = (versions: string[], minor: string) => {
+    const inMinor = versions.filter((v) => v.startsWith(`${minor}.`));
+    return latestOf(inMinor.filter(isRelease)) ?? (allowSnap ? latestOf(inMinor) : undefined);
+  };
+  const res: EntLibPinsSuggestion = { content: { parent: { ga: ga(parent), pins: parent.version ? { [curMinor]: parent.version } : {} }, libraries: {} }, sources: [], unresolved: [] };
+  const pv = await versionsOf(l, ga(parent));
+  res.sources.push(`Artifactory ${ga(parent)}${pv.error ? ` (${pv.error})` : ''}`);
+  for (const m of minors) {
+    const v = pick(pv.versions, m);
+    if (v) res.content.parent.pins[m] = v; else res.unresolved.push(`parent ${ga(parent)} has no ${m}.x version${allowSnap ? '' : ' (releases only; SNAPSHOTs need enterprise.allowSnapshots)'}`);
+  }
+  const libs = rootPom.dependencies('dependencyManagement').filter((d) => d.scope === 'import' && groups.some((g) => d.groupId === g || d.groupId.startsWith(`${g}.`)));
+  for (const d of libs) {
+    const key = ga(d);
+    const pins: Record<string, string> = {};
+    if (d.version) pins[curMinor] = d.version;
+    const lv = await versionsOf(l, key);
+    res.sources.push(`Artifactory ${key}${lv.error ? ` (${lv.error})` : ''}`);
+    for (const m of minors) {
+      const v = pick(lv.versions, m);
+      if (v) pins[m] = v; else res.unresolved.push(`${key} has no version starting with ${m}.`);
+    }
+    res.content.libraries[key] = pins;
+  }
+  return res;
+}
+
+/**
+ * Apply approved suggestions to the policy YAML text, keeping comments and layout. Strings are written quoted
+ * (so "4.0" stays a string); the audit trail (value, source, approver) is appended to the file's header comment.
+ */
+export function applyPolicySuggestions(text: string, approved: PolicySuggestion[], audit: string): string {
+  const doc = parseDocument(text);
+  const lines: string[] = [];
+  for (const s of approved) {
+    const node = doc.createNode(s.value);
+    visit(node, { Scalar: (k, n) => { if (k !== 'key' && typeof n.value === 'string') n.type = 'QUOTE_DOUBLE'; } });
+    const prev = doc.getIn(s.keys, true) as { flow?: boolean } | undefined;
+    const parent = doc.getIn(s.keys.slice(0, -1), true) as { flow?: boolean } | undefined;
+    if ((isMap(node) || isSeq(node)) && (prev?.flow || parent?.flow || isSeq(node))) node.flow = true;
+    doc.setIn(s.keys, node);
+    lines.push(` ${s.path} = ${typeof s.value === 'string' ? s.value : JSON.stringify(s.value)} (${s.source}); ${audit}`);
+  }
+  if (lines.length) doc.commentBefore = [doc.commentBefore, ...lines].filter((x) => x !== undefined && x !== null).join('\n');
+  return doc.toString({ lineWidth: 0 });
+}
+
+/** Insert or replace the ENT_LIB_PINS block in a knowledge Markdown file. */
+export function upsertEntLibPinsBlock(markdown: string, content: unknown, header: string): string {
+  const block = `<!-- slot: ENT_LIB_PINS -->\n<!-- ${header} -->\n\`\`\`json\n${JSON.stringify(content, null, 2)}\n\`\`\`\n`;
+  const re = /<!--\s*slot:\s*ENT_LIB_PINS\s*-->[\s\S]*?```json[\s\S]*?```\n?/;
+  if (re.test(markdown)) return markdown.replace(re, block);
+  return `${markdown.replace(/\s*$/, '')}${markdown.trim() ? '\n\n' : ''}${block}`;
+}
