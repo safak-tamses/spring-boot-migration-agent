@@ -82,7 +82,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   cmd('sbu.wizard', async () => {
     const node = resolveNode();
     if ('error' in node) { vscode.window.showErrorMessage(`Spring Upgrade: ${node.error}`); return; }
-    const env: Record<string, string> = { ...node.env };
+    const env: Record<string, string> = { ...node.env, SBU_PAUSE_ON_EXIT: '1' };
     const conf = await secrets.credentials('confluence');
     const art = await secrets.credentials('artifactory');
     if (conf?.token) env.SBU_CONFLUENCE_TOKEN = conf.token;

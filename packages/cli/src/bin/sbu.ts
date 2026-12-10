@@ -12,7 +12,22 @@ process.on('SIGINT', () => {
   } else process.exit(130);
 });
 
+/** In a terminal opened by the VS Code extension the tab would close on exit; keep it open so errors stay readable. */
+async function pauseIfRequested(code: number): Promise<void> {
+  if (!process.env.SBU_PAUSE_ON_EXIT || !process.stdin.isTTY) return;
+  process.stdout.write(`\n[sbu exited with code ${code}] Press Enter to close this terminal.`);
+  await new Promise<void>((resolve) => {
+    process.stdin.setRawMode?.(false);
+    process.stdin.resume();
+    process.stdin.once('data', () => resolve());
+  });
+  process.stdin.pause();
+}
+
 main(process.argv.slice(2), processIo(), { signal: controller.signal }).then(
-  (code) => { process.exitCode = code; },
-  (e) => { process.stderr.write(`fatal: ${(e as Error).stack ?? e}\n`); process.exitCode = 1; },
-);
+  (code) => code,
+  (e) => { process.stderr.write(`fatal: ${(e as Error).stack ?? e}\n`); return 1; },
+).then(async (code) => {
+  process.exitCode = code;
+  await pauseIfRequested(code);
+});
