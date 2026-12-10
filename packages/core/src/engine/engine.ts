@@ -65,7 +65,10 @@ export class Engine {
     if (plan.engineVersion !== ENGINE_VERSION) out.push(`engine version ${plan.engineVersion} != ${ENGINE_VERSION}`);
     if (plan.hashes.runbook !== this.s.runbook.hash) out.push('runbook changed');
     if (plan.hashes.policy !== this.s.policy.hash) out.push('policy changed');
-    if (plan.hashes.knowledge !== this.s.knowledge.hash) out.push('approved knowledge changed');
+    // Knowledge locked with the plan must not change; slots bound later (required before F3/F6/F7/F8) are additions, not changes.
+    const parse = (h: string): string[] => { try { const v = JSON.parse(h); return Array.isArray(v) ? v : []; } catch { return []; } };
+    const now = new Set(parse(this.s.knowledge.hash));
+    if (parse(plan.hashes.knowledge).some((h) => !now.has(h))) out.push('approved knowledge changed');
     out.push(...this.s.knowledge.stale().map((x) => `knowledge stale: ${x}`));
     return out;
   }

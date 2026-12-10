@@ -230,3 +230,33 @@ test('a failed git commit after a mutating step blocks once; the next run retrie
   assert.equal(f34Runs, 1, 'the rewrite step ran once; only its commit was retried');
   assert.match(execFileSync('git', ['log', '--format=%s', 'upgrade/test'], { cwd: root }).toString(), /automation F3\.4/);
 });
+
+test('knowledge bound after the plan lock (slots needed before F3/F6/F7/F8) is not a plan change; editing plan-time knowledge is', async () => {
+  const root = setup();
+  const evaluators = Object.fromEntries(Object.keys(GATE_EVALUATORS).map((id) => [id, (): GateResult => ({ id, status: 'Pass', rationale: 'ok' })]));
+  const open = async () => Engine.open(await composeServices({ repoRoot: root, cwd: root, processRunner: new Runner(), env: {} }), { executors: stubs(), evaluators });
+  const { ApprovalStore } = await import('../src/approvals.js');
+  const { NodeFileSystem } = await import('../src/util/fs.js');
+  const { KnowledgeSession } = await import('../src/knowledge/session.js');
+  const fs = new NodeFileSystem(root);
+  const slot = (id: string, json: string) => `<!-- slot: ${id} -->\n\`\`\`json\n${json}\n\`\`\`\n`;
+  const bind = async (md: string) => {
+    await fs.write('.spring-upgrade/knowledge/k.md', md);
+    const store = await ApprovalStore.open(fs);
+    const ks = new KnowledgeSession(fs, store, ['.spring-upgrade/knowledge']);
+    for (const id of await ks.propose()) await store.decide(id, 'approved', { by: 't' });
+    await ks.lock();
+  };
+  const pre = slot('PRECHECKS', '{"items":[{"id":"a","text":"x"}]}');
+  await bind(pre);
+  let r = await (await open()).run();
+  assert.equal(r.outcome, 'blocked', r.message);
+  assert.match(r.message, /required before F3: TOOLING_APPROVAL/);
+  await bind([pre, slot('TOOLING_APPROVAL', '{"approvedBy":"sec"}'), slot('SMOKE_SUITE', '{"tests":["A"]}'), slot('ENV_ORDER', '{"environments":["dev"]}'), slot('DOCS', '{"tasks":[]}')].join('\n'));
+  r = await (await open()).run();
+  assert.equal(r.outcome, 'complete', r.message);
+  // a plan-time binding that changes afterwards still makes the plan stale
+  await bind([slot('PRECHECKS', '{"items":[{"id":"a","text":"changed"}]}'), slot('TOOLING_APPROVAL', '{"approvedBy":"sec"}')].join('\n'));
+  const e = await open();
+  assert.deepEqual(await e.staleness((await e.plan())!), ['approved knowledge changed']);
+});

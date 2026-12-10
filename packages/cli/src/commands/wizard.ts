@@ -111,7 +111,8 @@ class Wizard {
       const v = await this.ask('Current Spring Boot version (verified against the effective POM in F0.2)', { validate: (x) => /^\d+\.\d+(\.\d+)?$/.test(x) ? undefined : 'use x.y or x.y.z' });
       plan.patch.declaredCurrentBoot = v;
     }
-    await this.requiredInputs(plan, ui, branch, repo.modules);
+    const engineState = await c.fs.readJson<{ workBranch?: string; baseBranch?: string }>(PATHS.state);
+    await this.requiredInputs(plan, ui, branch, repo.modules, engineState?.workBranch ? engineState : undefined);
 
     // 5. preview guidance and versions
     this.head(5, 'Guidance and version preview (read-only)');
@@ -291,10 +292,13 @@ class Wizard {
 
   private compose(plan: Plan): Promise<Composed> { return this.ctx.core(this.composeOptions(plan)); }
 
-  private async requiredInputs(plan: Plan, ui: UserInputs, branch: string | undefined, modules: string[]): Promise<void> {
+  private async requiredInputs(plan: Plan, ui: UserInputs, branch: string | undefined, modules: string[], running?: { workBranch?: string; baseBranch?: string }): Promise<void> {
     const pol = plan.policy.policy;
-    // IN-01 base branch
-    if (ui.baseBranch && branch && ui.baseBranch !== branch) {
+    // IN-01 base branch — fixed once the engine has created its work branch (resuming on it is expected).
+    if (running) {
+      this.say(`  upgrade in progress on ${running.workBranch} (base ${running.baseBranch ?? ui.baseBranch ?? '?'})${branch && branch !== running.workBranch ? `; currently on ${branch}` : ''}`);
+      if (running.baseBranch && ui.baseBranch !== running.baseBranch) plan.patch.baseBranch = running.baseBranch;
+    } else if (ui.baseBranch && branch && ui.baseBranch !== branch) {
       this.say(`  conflict: user-inputs.json base branch is ${ui.baseBranch}, but ${branch} is checked out`);
       const pick = this.interactive ? await this.p.select('  Which base branch should the upgrade start from?', [
         { label: `${branch} (currently checked out)`, value: branch },
@@ -620,7 +624,7 @@ class Wizard {
       const missingSlots = DRAFTABLE_SLOTS.filter((sl) => !c.knowledge.bound(sl) && !localSlots.has(sl) && (sl !== 'PRECHECKS' || /PRECHECKS/.test(blockedText)));
       const needDrafts = /knowledge slot|slot is not bound|Bind [A-Z_]+/.test(blockedText) && missingSlots.length > 0;
       if (needDrafts) choices.push({ label: `Draft the missing knowledge (${missingSlots.join(', ')}) from Confluence/policy/project for your approval`, value: 'drafts' });
-      if (approvedUnlocked.length) choices.push({ label: `Lock ${approvedUnlocked.length} approved knowledge item(s) (sbu knowledge lock)${c.fs.exists(PATHS.planLock) ? ' — WARNING: makes the locked plan stale' : ''}`, value: 'lock' });
+      if (approvedUnlocked.length) choices.push({ label: `Lock ${approvedUnlocked.length} approved knowledge item(s) (sbu knowledge lock)${c.fs.exists(PATHS.planLock) ? ' (new slots are fine; changing knowledge the plan was locked with makes it stale)' : ''}`, value: 'lock' });
       choices.push({ label: 'I fixed something outside the wizard — run again', value: 'rerun' });
       choices.push({ label: 'Stop here (resume later with sbu run or sbu wizard)', value: 'stop' });
       printBlockers(this.ctx, result);
