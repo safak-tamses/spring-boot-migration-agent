@@ -51,6 +51,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const root = findRepo();
   const output = vscode.window.createOutputChannel('Spring Upgrade');
   context.subscriptions.push(output);
+  output.appendLine(`Spring Upgrade Agent build ${(globalThis as { __SBU_BUILD__?: string }).__SBU_BUILD__ ?? 'dev'}`);
   if (!root) { output.appendLine('No Maven project (root pom.xml) in the workspace.'); return; }
   const secrets = new Secrets(context.secrets);
   const controller = new Controller(root, policyFor(root), secrets, output);

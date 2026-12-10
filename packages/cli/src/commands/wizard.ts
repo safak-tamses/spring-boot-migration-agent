@@ -57,6 +57,8 @@ class Wizard {
   private head(n: number, t: string): void { this.say(`\n[${n}/9] ${t}`); }
 
   async run(): Promise<number> {
+    const build = (globalThis as { __SBU_BUILD__?: string }).__SBU_BUILD__ ?? 'dev';
+    this.say(`Spring Upgrade Agent build ${build}`);
     this.say('Spring Boot upgrade wizard — guided front-end for the sbu engine. Ctrl+C cancels; nothing is written before your final confirmation, except policy/knowledge values you approve one by one.');
     if (GATE_CONTRACT_VERSION < 2) throw new SbuError('STATE', 'core gate contract is older than v2 (known G1.2/G2.2/G3.1/G4.1/G6.1 discrepancies); the wizard refuses to run');
     const plan = { confluence: { status: '' }, artifactory: { status: '' }, patch: {}, model: { kind: 'none', reason: '' }, modelLabel: '', knowledge: '' } as unknown as Plan;
