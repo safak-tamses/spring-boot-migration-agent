@@ -27,7 +27,7 @@ export function parsePatch(text: string, normalizeLineEndings = true): PatchFile
 }
 
 /** Semantic equality of two patches: same files and the same +/- lines (hunk offsets ignored). */
-export function patchesEqual(a: string, b: string, normalizeLineEndings: boolean): { equal: boolean; onlyInDryRun: string[]; onlyInRun: string[]; differing: string[] } {
+export function patchesEqual(a: string, b: string, normalizeLineEndings: boolean): { equal: boolean; onlyInDryRun: string[]; onlyInRun: string[]; differing: string[]; details: Record<string, { dryRunOnly: string[]; runOnly: string[] }> } {
   const pa = parsePatch(a, normalizeLineEndings);
   const pb = parsePatch(b, normalizeLineEndings);
   const ma = new Map(pa.map((f) => [f.path, f.hunks.join('\n').trimEnd()]));
@@ -35,7 +35,16 @@ export function patchesEqual(a: string, b: string, normalizeLineEndings: boolean
   const onlyInDryRun = [...ma.keys()].filter((k) => !mb.has(k));
   const onlyInRun = [...mb.keys()].filter((k) => !ma.has(k));
   const differing = [...ma.keys()].filter((k) => mb.has(k) && ma.get(k) !== mb.get(k));
-  return { equal: !onlyInDryRun.length && !onlyInRun.length && !differing.length, onlyInDryRun, onlyInRun, differing };
+  // For diagnosis: changed lines present on one side only (first few per file).
+  const details: Record<string, { dryRunOnly: string[]; runOnly: string[] }> = {};
+  for (const k of differing) {
+    const la = ma.get(k)!.split('\n').map((l) => l.trimEnd());
+    const lb = mb.get(k)!.split('\n').map((l) => l.trimEnd());
+    const sb = new Set(lb);
+    const sa = new Set(la);
+    details[k] = { dryRunOnly: la.filter((l) => !sb.has(l)).slice(0, 6), runOnly: lb.filter((l) => !sa.has(l)).slice(0, 6) };
+  }
+  return { equal: !onlyInDryRun.length && !onlyInRun.length && !differing.length, onlyInDryRun, onlyInRun, differing, details };
 }
 
 export function analyzePatch(text: string) {

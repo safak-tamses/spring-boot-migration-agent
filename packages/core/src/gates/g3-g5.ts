@@ -20,8 +20,11 @@ export const G3: Record<string, Ev> = {
   /** Contract v2: dry-run and run must be equal; only line endings are normalised (policy gateContract.normalizeLineEndings). */
   'G3.1': (f) => {
     const p = [stepProblem(f, 'F3.1'), stepProblem(f, 'F3.4')].filter(Boolean) as string[];
-    const d = stepData<{ patchEqual?: boolean; onlyInDryRun?: string[]; onlyInRun?: string[]; differing?: string[] }>(f, 'F3.4');
-    if (d && d.patchEqual !== true) p.push(`dry-run and run differ (dry-run only: ${d.onlyInDryRun?.join(', ') || '-'}; run only: ${d.onlyInRun?.join(', ') || '-'}; differing: ${d.differing?.join(', ') || '-'})`);
+    const d = stepData<{ patchEqual?: boolean; onlyInDryRun?: string[]; onlyInRun?: string[]; differing?: string[]; details?: Record<string, { dryRunOnly: string[]; runOnly: string[] }> }>(f, 'F3.4');
+    if (d && d.patchEqual !== true) {
+      const sample = Object.entries(d.details ?? {}).slice(0, 2).map(([file, x]) => `${file}: dry-run ${JSON.stringify(x.dryRunOnly.slice(0, 3))} vs run ${JSON.stringify(x.runOnly.slice(0, 3))}`).join('; ');
+      p.push(`dry-run and run differ (dry-run only: ${d.onlyInDryRun?.join(', ') || '-'}; run only: ${d.onlyInRun?.join(', ') || '-'}; differing: ${d.differing?.join(', ') || '-'})${sample ? ` — ${sample}` : ''}`);
+    }
     return verdict('G3.1', p, 'dry-run patch equals the applied run', d);
   },
   'G3.2': (f) => {
