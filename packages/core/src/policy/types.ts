@@ -48,7 +48,12 @@ export interface Policy {
   artifactory?: { baseUrl?: string; repository?: string };
   llm?: {
     mode?: LlmMode;
-    provider?: 'anthropic' | 'openai' | 'none';
+    /** copilot: VS Code language models (GitHub Copilot) through the extension; local: OpenAI-compatible endpoint (Ollama, LM Studio, gateway). */
+    provider?: 'copilot' | 'local' | 'anthropic' | 'openai' | 'none';
+    /** Environment variable holding the API key (local/openai/anthropic); local endpoints may need none. */
+    apiKeyEnv?: string;
+    /** false: the wizard does not offer the model choice when models are off or unavailable. */
+    prompt?: boolean;
     baseUrl?: string;
     allowedModels?: string[];
     small?: string;
@@ -67,6 +72,8 @@ export interface LoadedPolicy {
   path: string;
   text: string;
   hash: string;
+  /** Hash of the plan-relevant policy (without llm/confluence/artifactory): service and model settings never stale a plan. */
+  planHash: string;
   policy: Policy;
   /** Dotted paths whose value is still an unresolved placeholder. */
   placeholders: string[];

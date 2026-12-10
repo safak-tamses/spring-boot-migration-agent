@@ -16,5 +16,6 @@ export class Secrets {
     await this.storage.store(KEYS[kind], token);
     return true;
   }
+  async store(kind: keyof typeof KEYS, token: string): Promise<void> { await this.storage.store(KEYS[kind], token); }
   async clear(): Promise<void> { for (const k of Object.values(KEYS)) await this.storage.delete(k); }
 }

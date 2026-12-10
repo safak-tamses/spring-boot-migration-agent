@@ -63,9 +63,16 @@ changeRequest:
 # artifactory: { baseUrl: "https://artifactory.example.com/artifactory", repository: "maven-remote" }
 
 llm:
-  mode: off            # off | suggest | bounded
-  provider: none       # anthropic | openai | none (keys come from environment variables)
-  allowedModels: []
+  mode: bounded        # off | suggest (suggestions only) | bounded (applied, measured, approved by you)
+  provider: copilot    # copilot (VS Code / GitHub Copilot, default) | local (OpenAI-compatible endpoint) | anthropic | openai | none
+  # small: "gpt-4.1"   # empty: the recommended model the provider offers
+  # default: "gpt-4.1"
+  # Local LLM example:
+  #   provider: local
+  #   baseUrl: "http://localhost:11434/v1"   # Ollama; LM Studio: http://localhost:1234/v1; or a corporate gateway
+  #   small: "qwen2.5-coder:14b"
+  #   apiKeyEnv: "MY_GATEWAY_KEY"            # only if the endpoint needs a key (name of an environment variable)
+  allowedModels: ["*"]
   budget: { maxCallsPerPhase: 10, maxTokensPerRun: 200000 }
   pricing: {}
 

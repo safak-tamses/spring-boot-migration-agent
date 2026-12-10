@@ -9,6 +9,7 @@ import { Controller } from './controller.js';
 import { Secrets } from './secrets.js';
 import { ActionsProvider, ApprovalsProvider, KnowledgeProvider, WorkProvider } from './views.js';
 import { Dashboard } from './dashboard.js';
+import { Bridge } from './bridge.js';
 import { registerChat } from './chat.js';
 
 const MANAGED_POLICY = '.spring-upgrade/policy/policy.yaml';
@@ -80,10 +81,16 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     try { await fn(...a); } catch (e) { vscode.window.showErrorMessage(`Spring Upgrade: ${(e as Error).message}`); }
   }));
 
+  let bridgeInstance: Bridge | undefined;
+  const bridgeOf = async () => {
+    if (!bridgeInstance) { bridgeInstance = new Bridge(secrets, output); context.subscriptions.push(bridgeInstance); }
+    return bridgeInstance.start();
+  };
   cmd('sbu.wizard', async () => {
     const node = resolveNode();
     if ('error' in node) { vscode.window.showErrorMessage(`Spring Upgrade: ${node.error}`); return; }
-    const env: Record<string, string> = { ...node.env, SBU_PAUSE_ON_EXIT: '1' };
+    const bridge = await bridgeOf();
+    const env: Record<string, string> = { ...node.env, SBU_PAUSE_ON_EXIT: '1', SBU_BRIDGE_URL: bridge.url, SBU_BRIDGE_TOKEN: bridge.token };
     const conf = await secrets.credentials('confluence');
     const art = await secrets.credentials('artifactory');
     if (conf?.token) env.SBU_CONFLUENCE_TOKEN = conf.token;

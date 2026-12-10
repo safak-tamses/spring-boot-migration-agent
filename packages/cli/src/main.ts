@@ -14,7 +14,7 @@ const s = (name: string, description: string, valueName?: string): OptSpec => ({
 const b = (name: string, description: string): OptSpec => ({ name, type: 'boolean', description });
 
 export const COMMANDS: Command[] = [
-  { name: 'wizard', usage: 'sbu wizard [global options]', summary: 'guided, numbered-choice terminal flow over the full upgrade workflow', options: [], run: cmdWizard },
+  { name: 'wizard', usage: 'sbu wizard [--choose-model] [global options]', summary: 'guided, numbered-choice terminal flow over the full upgrade workflow', options: [{ name: 'choose-model', type: 'boolean', description: 'offer the model choice (Copilot / local LLM / none) even when the policy already configures one' }], run: cmdWizard },
   { name: 'init', usage: 'sbu init', summary: 'write an example policy (placeholders are not approved pins) if none exists', options: [], run: cmdInit },
   { name: 'targets', usage: 'sbu targets [--refresh]', summary: 'list policy targets, pins, required jumps and catalog availability', options: [b('refresh', 'refresh the Artifactory catalog')], run: cmdTargets },
   { name: 'target', usage: 'sbu target <minor>', summary: 'record a selectable policy target in user-inputs.json', options: [], run: cmdTarget },

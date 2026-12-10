@@ -14,7 +14,7 @@ import { fetchHttp, type Credentials, type HttpClient } from '../http.js';
 import { DEFAULT_KNOWLEDGE_DIRS, KNOWLEDGE_LOCK, KnowledgeSession, type KnowledgeLock } from '../knowledge/session.js';
 import { KnowledgeView } from '../knowledge/view.js';
 import { ModelSelection } from '../llm/models.js';
-import { anthropicProvider, LLM_ENV, openAiProvider, type LlmProvider } from '../llm/provider.js';
+import { anthropicProvider, BRIDGE_ENV, bridgeProvider, LLM_ENV, openAiProvider, preferredModel, type LlmProvider } from '../llm/provider.js';
 import { LlmRecordStore } from '../llm/records.js';
 import { SlotRunner } from '../llm/slot-runner.js';
 import { loadPolicyFile, locatePolicy } from '../policy/locate.js';
@@ -44,6 +44,8 @@ export interface ComposeOptions {
   confluenceCredentials?: Credentials | null;
   artifactoryCredentials?: Credentials | null;
   llmProvider?: LlmProvider;
+  /** VS Code language models when composed inside the extension (policy provider copilot). */
+  copilotProvider?: LlmProvider;
   /** Continue without a model for this session (slots are skipped); never overrides llm.mode. */
   llmDisabled?: boolean;
   http?: HttpClient;
@@ -66,7 +68,7 @@ export interface Composed extends StepServices {
   options: ComposeOptions;
 }
 
-export interface LlmSettingsFile { provider?: 'anthropic' | 'openai' | 'none'; small?: string; default?: string; baseUrl?: string }
+export interface LlmSettingsFile { provider?: 'copilot' | 'local' | 'anthropic' | 'openai' | 'none'; small?: string; default?: string; baseUrl?: string }
 
 export function readLlmSettings(file: string | undefined): LlmSettingsFile {
   if (!file) return {};
@@ -89,18 +91,30 @@ function selectRunbook(opts: ComposeOptions, root: string, registry: Registry, w
   return parseRunbook(EMBEDDED_RUNBOOK, EMBEDDED_RUNBOOK_SOURCE);
 }
 
-export function buildProvider(policy: LoadedPolicy, settings: LlmSettingsFile, env: Record<string, string | undefined>, http: HttpClient, warnings: string[]): LlmProvider | undefined {
+export function buildProvider(policy: LoadedPolicy, settings: LlmSettingsFile, env: Record<string, string | undefined>, http: HttpClient, warnings: string[], copilot?: LlmProvider): LlmProvider | undefined {
   const llm = policy.policy.llm ?? {};
   const name = settings.provider ?? llm.provider ?? 'none';
   if (llm.mode === 'off' || name === 'none') return undefined;
   const baseUrl = settings.baseUrl ?? llm.baseUrl;
+  const keyFrom = (...names: (string | undefined)[]) => names.map((n) => (n ? env[n] : undefined)).find(Boolean);
+  if (name === 'copilot') {
+    if (copilot) return copilot;
+    const url = env[BRIDGE_ENV.url];
+    const token = env[BRIDGE_ENV.token];
+    if (!url || !token) { warnings.push('LLM provider copilot needs VS Code: start the wizard from the Spring Upgrade extension (or use provider local); model slots are skipped'); return undefined; }
+    return bridgeProvider(http, url, token);
+  }
+  if (name === 'local') {
+    if (!baseUrl) { warnings.push('LLM provider local needs llm.baseUrl; model slots are skipped'); return undefined; }
+    return openAiProvider(http, keyFrom(llm.apiKeyEnv, LLM_ENV.generic), baseUrl, 'local');
+  }
   if (name === 'anthropic') {
-    const key = env[LLM_ENV.anthropic] ?? env[LLM_ENV.generic];
-    if (!key) { warnings.push(`LLM provider anthropic configured but ${LLM_ENV.anthropic} is not set; model slots are skipped`); return undefined; }
+    const key = keyFrom(llm.apiKeyEnv, LLM_ENV.anthropic, LLM_ENV.generic);
+    if (!key) { warnings.push(`LLM provider anthropic configured but ${llm.apiKeyEnv ?? LLM_ENV.anthropic} is not set; model slots are skipped`); return undefined; }
     return anthropicProvider(http, key, baseUrl);
   }
-  const key = env[LLM_ENV.openai] ?? env[LLM_ENV.generic];
-  if (!key) { warnings.push(`LLM provider openai configured but ${LLM_ENV.openai} is not set; model slots are skipped`); return undefined; }
+  const key = keyFrom(llm.apiKeyEnv, LLM_ENV.openai, LLM_ENV.generic);
+  if (!key) { warnings.push(`LLM provider openai configured but ${llm.apiKeyEnv ?? LLM_ENV.openai} is not set; model slots are skipped`); return undefined; }
   return openAiProvider(http, key, baseUrl);
 }
 
@@ -126,8 +140,17 @@ export async function composeServices(opts: ComposeOptions = {}): Promise<Compos
   const lock = await fs.readJson<KnowledgeLock>(KNOWLEDGE_LOCK);
   const knowledge = new KnowledgeView(lock, await knowledgeSession.sources());
   const settings = readLlmSettings(opts.llmSettingsPath ?? env.SBU_LLM_SETTINGS);
-  const models = ModelSelection.fromPolicy(policy.policy, { small: opts.modelSmall ?? env.SBU_MODEL_SMALL ?? settings.small, default: opts.modelDefault ?? env.SBU_MODEL_DEFAULT ?? settings.default });
-  const provider = opts.llmDisabled ? undefined : opts.llmProvider ?? buildProvider(policy, settings, env, http, warnings);
+  let models = ModelSelection.fromPolicy(policy.policy, { small: opts.modelSmall ?? env.SBU_MODEL_SMALL ?? settings.small, default: opts.modelDefault ?? env.SBU_MODEL_DEFAULT ?? settings.default });
+  const provider = opts.llmDisabled ? undefined : opts.llmProvider ?? buildProvider(policy, settings, env, http, warnings, opts.copilotProvider);
+  // No model named (typical for Copilot/local): use the preferred allowed model the provider offers.
+  if (provider?.catalogue && !models.model('small') && policy.policy.llm?.mode !== 'off') {
+    try {
+      const allowed = policy.policy.llm?.allowedModels ?? [];
+      const pick = preferredModel((await provider.catalogue()).filter((m) => ModelSelection.isAllowed(m, allowed)));
+      if (pick) models = new ModelSelection(pick, pick, allowed);
+      else warnings.push(`no model offered by ${provider.name} is allowed by llm.allowedModels`);
+    } catch (e) { warnings.push(`model list from ${provider.name} unavailable: ${(e as Error).message}`); }
+  }
   const records = new LlmRecordStore(fs);
   const llm = new SlotRunner(policy.policy.llm?.mode ?? 'off', provider, models, records, { replayOnly: policy.policy.llm?.replayOnly, maxCallsPerPhase: policy.policy.llm?.budget?.maxCallsPerPhase, maxTokensPerRun: policy.policy.llm?.budget?.maxTokensPerRun, now: opts.now });
   const confluence = confluenceConfig(policy.policy, env, opts.confluence, opts.confluenceCredentials);

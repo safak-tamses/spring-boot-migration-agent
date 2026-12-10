@@ -3,7 +3,7 @@ import * as path from 'node:path';
 import {
   artifactoryConfig, ARTIFACTORY_ENV, buildReport, cacheManifest, CancelledError, collectRepoFiles, confluenceConfig, CONFLUENCE_ENV, deriveJumps,
   EXIT_CODES, GATE_CONTRACT_VERSION, ga, isPlaceholder, javaReleaseOf, loadPolicyFile, locatePolicy, ModelSelection, neededPolicyPaths, NodeFileSystem,
-  parseJavaRelease, PATHS, resolveEffectiveBoot, selectabilityGaps, suggestPolicyValues, suggestEnterpriseParent, suggestEntLibPins, applyPolicySuggestions, upsertKnowledgeBlock, draftPrechecks, draftSlot, planExclusions, applyExclusions, PomFile, DRAFTABLE_SLOTS, stopsBetween, jumpKey, minorOf, scanInventory, CONFLUENCE_CACHE, type ResolvedInputs, documentedVersions, documentedCloudVersions, KNOWN_CLOUD_TRAINS, type DocumentedVersion, type DocumentedCloudVersion, upsertEntLibPinsBlock, parsePolicy, type PolicySuggestion, previewConfluence, readUserInputs, SbuError, SLOT_IDS, unresolvedPaths, validateUserInputs, writeReport,
+  parseJavaRelease, PATHS, resolveEffectiveBoot, selectabilityGaps, suggestPolicyValues, suggestEnterpriseParent, suggestEntLibPins, applyPolicySuggestions, upsertKnowledgeBlock, BRIDGE_ENV, bridgeProvider, openAiProvider, preferredModel, draftPrechecks, draftSlot, planExclusions, applyExclusions, PomFile, DRAFTABLE_SLOTS, stopsBetween, jumpKey, minorOf, scanInventory, CONFLUENCE_CACHE, type ResolvedInputs, documentedVersions, documentedCloudVersions, KNOWN_CLOUD_TRAINS, type DocumentedVersion, type DocumentedCloudVersion, upsertEntLibPinsBlock, parsePolicy, type PolicySuggestion, previewConfluence, readUserInputs, SbuError, SLOT_IDS, unresolvedPaths, validateUserInputs, writeReport,
   type Approval, type Composed, type Credentials, type KnowledgeView, type LoadedPolicy, type LocalStart, type ProjectFacts, type RunResult,
   type TargetOption, type UpgradeReport, type UserInputs, type UserInputsPatch,
 } from '@spring-upgrade/core';
@@ -235,6 +235,28 @@ class Wizard {
     return path.resolve(this.ctx.io.cwd, v);
   }
 
+  /**
+   * Tokens are asked once: saved in VS Code SecretStorage through the extension bridge (the extension passes them to
+   * later wizard runs). They are never written to the policy or any project file.
+   */
+  private async offerSaveToken(kind: 'confluence' | 'artifactory', token: string): Promise<void> {
+    const env = this.ctx.io.env;
+    const url = env[BRIDGE_ENV.url];
+    const bt = env[BRIDGE_ENV.token];
+    if (!url || !bt) { this.say(`  tip: to avoid this question, set ${kind === 'confluence' ? CONFLUENCE_ENV.token : ARTIFACTORY_ENV.token} or start the wizard from VS Code (Spring Upgrade: Open guided wizard) and save the token there`); return; }
+    if (!(await this.p.confirm(`  Save this ${kind} token in VS Code secure storage so the wizard does not ask again? (never written to the policy or files)`, { default: true }))) return;
+    try {
+      const res = await fetch(`${url}/secrets`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${bt}` }, body: JSON.stringify({ kind, token }) });
+      this.say(res.ok ? `  ${kind} token saved in VS Code secure storage` : `  ! could not save the token (HTTP ${res.status}); it is used for this session only`);
+    } catch (e) { this.say(`  ! could not save the token (${(e as Error).message}); it is used for this session only`); }
+  }
+
+  /** Non-secret settings entered in the wizard can be written to the policy once (with the usual audit header). */
+  private async offerSaveToPolicy(plan: Plan, values: PolicySuggestion[], what: string): Promise<void> {
+    if (!this.interactive || !(await this.p.confirm(`  Save these ${what} to the policy so they are not asked again?`, { default: true }))) return;
+    await this.writePolicy(plan, values);
+  }
+
   private async services(plan: Plan): Promise<void> {
     const pol = plan.policy.policy;
     const env = this.ctx.io.env;
@@ -244,10 +266,11 @@ class Wizard {
     if ((!cbase || isPlaceholder(cbase) || !cql || isPlaceholder(cql)) && (this.ctx.opts['confluence-url'] || this.ctx.opts['confluence-cql'])) {
       plan.confluence.override = { baseUrl: this.ctx.opts['confluence-url'] as string, cql: this.ctx.opts['confluence-cql'] as string };
       cbase = plan.confluence.override.baseUrl; cql = plan.confluence.override.cql;
-    } else if (pol.confluence && (!cbase || isPlaceholder(cbase) || !cql || isPlaceholder(cql)) && this.interactive && await this.p.confirm('Policy declares Confluence but its scope is incomplete. Provide it for this session only?', { default: false })) {
+    } else if (pol.confluence && (!cbase || isPlaceholder(cbase) || !cql || isPlaceholder(cql)) && this.interactive && await this.p.confirm('Policy declares Confluence but its scope is incomplete. Provide it now?', { default: true })) {
       cbase = await this.p.text('Confluence base URL', { validate: urlProblem });
       cql = await this.p.text('Confluence CQL scope', { validate: (v) => (v ? undefined : 'CQL is required') });
       plan.confluence.override = { baseUrl: cbase, cql };
+      await this.offerSaveToPolicy(plan, [{ path: 'confluence.baseUrl', keys: ['confluence', 'baseUrl'], value: cbase, source: 'entered in the wizard' }, { path: 'confluence.cql', keys: ['confluence', 'cql'], value: cql, source: 'entered in the wizard' }], 'Confluence settings');
     }
     if (cbase && cql && !isPlaceholder(cbase)) {
       this.say(`  Confluence: ${cbase} · CQL: ${cql}`);
@@ -257,17 +280,18 @@ class Wizard {
           { label: 'Enter a token now (masked, kept in memory only)', value: 'prompt' as const },
           { label: 'Continue without Confluence (cached knowledge only)', value: 'skip' as const },
         ], { default: 1 });
-        if (how === 'prompt') { const tok = await this.p.secret('  Confluence token'); plan.confluence.credentials = tok ? { token: tok, username: env[CONFLUENCE_ENV.username] } : null; plan.confluence.status = tok ? 'token entered for this session' : 'disabled'; }
+        if (how === 'prompt') { const tok = await this.p.secret('  Confluence token'); plan.confluence.credentials = tok ? { token: tok, username: env[CONFLUENCE_ENV.username] } : null; plan.confluence.status = tok ? 'token entered for this session' : 'disabled'; if (tok) await this.offerSaveToken('confluence', tok); }
         else { plan.confluence.credentials = null; plan.confluence.status = 'disabled for this session'; }
       } else { plan.confluence.status = `token missing: set ${CONFLUENCE_ENV.token}`; this.say(`  ! ${plan.confluence.status} (non-interactive: no prompt)`); }
     } else plan.confluence.status = 'not configured';
     // Artifactory
     let abase = pol.artifactory?.baseUrl;
     let repo = pol.artifactory?.repository;
-    if (pol.artifactory && (!abase || isPlaceholder(abase) || !repo || isPlaceholder(repo)) && this.interactive && await this.p.confirm('Policy declares Artifactory but its repository is incomplete. Provide it for this session only?', { default: false })) {
+    if (pol.artifactory && (!abase || isPlaceholder(abase) || !repo || isPlaceholder(repo)) && this.interactive && await this.p.confirm('Policy declares Artifactory but its repository is incomplete. Provide it now?', { default: true })) {
       abase = await this.p.text('Artifactory base URL (…/artifactory)', { validate: urlProblem });
       repo = await this.p.text('Repository key', { validate: (v) => (/^[\w.-]+$/.test(v) ? undefined : 'invalid repository key') });
       plan.artifactory.override = { baseUrl: abase, repository: repo };
+      await this.offerSaveToPolicy(plan, [{ path: 'artifactory.baseUrl', keys: ['artifactory', 'baseUrl'], value: abase, source: 'entered in the wizard' }, { path: 'artifactory.repository', keys: ['artifactory', 'repository'], value: repo, source: 'entered in the wizard' }], 'Artifactory settings');
     }
     if (abase && repo && !isPlaceholder(abase)) {
       this.say(`  Artifactory: ${abase} · repository ${repo}`);
@@ -279,7 +303,7 @@ class Wizard {
           { label: 'Try anonymous read access', value: 'anon' as const },
           { label: 'Continue without Artifactory (availability unknown)', value: 'skip' as const },
         ], { default: 1 });
-        if (how === 'prompt') { const tok = await this.p.secret('  Artifactory token'); plan.artifactory.credentials = tok ? { token: tok, username: env[ARTIFACTORY_ENV.username] } : undefined; plan.artifactory.status = 'token entered for this session'; }
+        if (how === 'prompt') { const tok = await this.p.secret('  Artifactory token'); plan.artifactory.credentials = tok ? { token: tok, username: env[ARTIFACTORY_ENV.username] } : undefined; plan.artifactory.status = 'token entered for this session'; if (tok) await this.offerSaveToken('artifactory', tok); }
         else if (how === 'skip') { plan.artifactory.credentials = null; plan.artifactory.status = 'disabled for this session'; }
         else plan.artifactory.status = 'anonymous';
       } else { plan.artifactory.status = `no credentials (${ARTIFACTORY_ENV.token} not set; anonymous read)`; this.say(`  ! ${plan.artifactory.status}`); }
@@ -567,22 +591,71 @@ class Wizard {
 
 
 
+  /**
+   * Model choice: Copilot (VS Code language models, the default) or a local/OpenAI-compatible LLM, both configured in
+   * the policy's llm section. Switching provider or model can be saved to the policy; budgets and slot rules apply.
+   */
   private async chooseModel(plan: Plan, c: Composed): Promise<void> {
-    const mode = plan.policy.policy.llm?.mode ?? 'off';
-    if (mode === 'off') { plan.model = { kind: 'none', reason: 'policy' }; plan.modelLabel = 'none (llm.mode: off in policy)'; this.say(`  ${plan.modelLabel}`); return; }
-    const d = await describeModels(c);
-    const allowed = plan.policy.policy.llm?.allowedModels ?? [];
-    if (!c.provider) { plan.model = { kind: 'none', reason: 'provider' }; plan.modelLabel = `none (provider ${d.provider} not available: ${c.warnings.find((w) => /LLM/.test(w)) ?? 'not configured'})`; this.say(`  ${plan.modelLabel}`); return; }
-    const literal = [...new Set([...(d.catalogue ?? []), ...allowed.filter((a) => !/[*?]/.test(a))])].filter((m) => ModelSelection.isAllowed(m, allowed));
-    const choices: Choice<ModelChoice>[] = [];
-    if (d.small || d.default) choices.push({ label: `Configured tiers: small ${d.small ?? '-'}, default ${d.default ?? '-'}`, value: { kind: 'configured' } });
-    for (const m of literal) choices.push({ label: `Use ${m} for both tiers`, value: { kind: 'model', small: m, default: m } });
-    choices.push({ label: 'Continue without a model (model slots skipped; manual work instead)', value: { kind: 'none', reason: 'user' } });
-    this.say(`  llm.mode ${mode}${d.replayOnly ? ' (replay only)' : ''}; budgets and slot rules from policy still apply`);
-    plan.model = this.interactive ? await this.p.select('Model for bounded slots:', choices, { default: 0 }) : choices[0]!.value;
-    if (plan.model.kind === 'model') new ModelSelection(plan.model.small, plan.model.default, allowed);
-    plan.modelLabel = plan.model.kind === 'configured' ? `${d.provider}: small ${d.small ?? '-'}, default ${d.default ?? '-'}` : plan.model.kind === 'model' ? `${d.provider}: ${plan.model.small}` : 'none (skipped by you for this session)';
+    const llm = plan.policy.policy.llm ?? {};
+    const env = this.ctx.io.env;
+    const bridge = env[BRIDGE_ENV.url] && env[BRIDGE_ENV.token] ? bridgeProvider(c.http, env[BRIDGE_ENV.url]!, env[BRIDGE_ENV.token]!) : undefined;
+    const allowed = llm.allowedModels?.length ? llm.allowedModels : ['*'];
+    const copilotModels = async () => { try { return bridge ? (await bridge.catalogue!()).filter((m) => ModelSelection.isAllowed(m, allowed)) : []; } catch { return []; } };
+    const localModels = async (baseUrl?: string) => { if (!baseUrl) return []; try { return await openAiProvider(c.http, llm.apiKeyEnv ? env[llm.apiKeyEnv] : undefined, baseUrl, 'local').catalogue!(); } catch { return []; } };
+    const configured = llm.mode !== 'off' && !!c.provider;
+    type Pick = { provider: 'copilot' | 'local' | 'keep' | 'none'; model?: string; baseUrl?: string };
+    const choices: Choice<Pick>[] = [];
+    const cm = await copilotModels();
+    const recommended = preferredModel(cm);
+    if (bridge) {
+      for (const m of cm.slice(0, 12)) choices.push({ label: `Copilot (VS Code): ${m}${m === recommended ? '  (recommended)' : ''}`, value: { provider: 'copilot', model: m } });
+      if (!cm.length) choices.push({ label: 'Copilot (VS Code): no model available — sign in to GitHub Copilot in VS Code', value: { provider: 'copilot' }, disabled: 'no Copilot model available' });
+    } else this.say('  Copilot models are available when the wizard is started from VS Code (Spring Upgrade: Open guided wizard).');
+    if (llm.provider === 'local' && llm.baseUrl) {
+      const lm = await localModels(llm.baseUrl);
+      for (const m of (lm.length ? lm : [llm.small ?? llm.default].filter(Boolean) as string[]).slice(0, 12)) choices.push({ label: `Local LLM ${llm.baseUrl}: ${m}`, value: { provider: 'local', model: m, baseUrl: llm.baseUrl } });
+    }
+    choices.push({ label: 'Local LLM (OpenAI-compatible endpoint: Ollama, LM Studio, gateway)…', value: { provider: 'local' } });
+    if (llm.mode !== 'off' && llm.provider !== 'none' && c.provider) choices.push({ label: `Keep the policy setting (${llm.provider}${llm.small ? `: ${llm.small}` : ''})`, value: { provider: 'keep' } });
+    choices.push({ label: 'No model (model slots are skipped; manual work instead)', value: { provider: 'none' } });
+    if (!configured) choices.push({ label: 'No model, and do not ask again (saves llm.prompt: false in the policy)', value: { provider: 'none', model: 'never' } });
+    this.say(`  policy: llm.mode ${llm.mode ?? 'off'}, provider ${llm.provider ?? 'none'}${llm.small ? `, model ${llm.small}` : ''}`);
+    const ask = this.interactive && (this.ctx.opts['choose-model'] === true || (!configured && llm.prompt !== false));
+    if (!ask) {
+      if (llm.mode === 'off' || !c.provider) { plan.model = { kind: 'none', reason: 'policy' }; plan.modelLabel = `none (${llm.mode === 'off' ? 'llm.mode off' : c.warnings.find((w) => /LLM|model/.test(w)) ?? 'provider unavailable'})`; }
+      else { plan.model = { kind: 'configured' }; plan.modelLabel = `${c.provider.name}: ${(await describeModels(c)).small ?? 'auto'}`; }
+      this.say(`  ${plan.modelLabel}${this.interactive ? '  (change: edit llm in the policy or run the wizard with --choose-model)' : ''}`);
+      return;
+    }
+    const def = Math.max(0, choices.findIndex((x) => !x.disabled && (llm.mode !== 'off' && llm.provider === 'copilot' ? x.value.model === (llm.small ?? recommended) : llm.mode !== 'off' && llm.provider === 'local' ? x.value.provider === 'local' && !!x.value.model : x.value.provider === 'copilot' && x.value.model === recommended)));
+    const pick = await this.p.select('Model for the model-assisted steps (compile/test fixes, triage, report text):', choices, { default: def });
+    if (pick.provider === 'none') {
+      if (pick.model === 'never') await this.writePolicy(plan, [{ path: 'llm.prompt', keys: ['llm', 'prompt'], value: false, source: 'model choice in the wizard' }, ...(llm.mode && llm.mode !== 'off' ? [] : [{ path: 'llm.mode', keys: ['llm', 'mode'], value: 'off', source: 'model choice in the wizard' }])]);
+      plan.model = { kind: 'none', reason: 'user' }; plan.modelLabel = pick.model === 'never' ? 'none (saved in the policy)' : 'none (chosen for this session)'; return;
+    }
+    if (pick.provider === 'keep') { plan.model = { kind: 'configured' }; plan.modelLabel = `${llm.provider}: ${(await describeModels(c)).small ?? 'auto'}`; return; }
+    if (pick.provider === 'local' && !pick.model) {
+      pick.baseUrl = await this.p.text('  Local LLM base URL (OpenAI-compatible, e.g. http://localhost:11434/v1)', { default: llm.baseUrl, validate: urlProblem });
+      const lm = await localModels(pick.baseUrl);
+      if (lm.length) pick.model = await this.p.select('  Local model:', lm.slice(0, 20).map((m) => ({ label: m, value: m })));
+      else pick.model = await this.p.text('  Model name (the endpoint did not list models)', { validate: (v) => (v ? undefined : 'required') });
+    }
+    const changes: PolicySuggestion[] = [];
+    const set = (key: string, value: unknown) => { if ((llm as Record<string, unknown>)[key] !== value) changes.push({ path: `llm.${key}`, keys: ['llm', key], value, source: 'model choice in the wizard' }); };
+    if (llm.mode === 'off' || !llm.mode) set('mode', 'bounded');
+    set('provider', pick.provider);
+    if (pick.provider === 'local') set('baseUrl', pick.baseUrl);
+    set('small', pick.model);
+    set('default', pick.model);
+    if (!ModelSelection.isAllowed(pick.model!, llm.allowedModels ?? [])) set('allowedModels', [...(llm.allowedModels ?? []), pick.model]);
+    const providerChanges = changes.some((x) => ['mode', 'provider', 'baseUrl', 'allowedModels'].some((k) => x.path === `llm.${k}`));
+    const save = changes.length ? await this.p.confirm(`  Save this model choice to the policy as the default (${changes.map((x) => x.path).join(', ')})?${providerChanges ? ' Required to use it.' : ''}`, { default: true }) : false;
+    if (save) await this.writePolicy(plan, changes);
+    else if (providerChanges) { plan.model = { kind: 'none', reason: 'user' }; plan.modelLabel = 'none (provider change not saved)'; return; }
+    plan.model = { kind: 'model', small: pick.model!, default: pick.model! };
+    plan.modelLabel = `${pick.provider}: ${pick.model}`;
   }
+
 
   private knowledgeStatus(k: KnowledgeView, plan: Plan): string {
     const bound = SLOT_IDS.filter((s) => k.bound(s));

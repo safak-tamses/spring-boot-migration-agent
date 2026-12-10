@@ -27,6 +27,7 @@ export class Controller implements vscode.Disposable {
       modelSmall: cfg.get<string>('modelSmall') || undefined, modelDefault: cfg.get<string>('modelDefault') || undefined,
       confluenceCredentials: await this.secrets.credentials('confluence'), artifactoryCredentials: await this.secrets.credentials('artifactory'),
       llmProvider: cfg.get<string>('modelSource') === 'vscode' ? vscodeProvider() : undefined,
+      copilotProvider: vscodeProvider(),
       decider: cfg.get<string>('decider') || undefined,
       logger: (m) => this.output.appendLine(`warning: ${m}`),
     });

@@ -47,7 +47,7 @@ export function compilePlan({ ctx, runbook, registry, now = () => new Date() }: 
   if (!inputs.target.minor) problems.push('target Boot minor not selected (IN-05)');
   const p = ctx.policy.policy;
   if (p.changeRequest?.required && !inputs.changeRequest) problems.push('policy requires a change request (IN-09)');
-  if (p.llm?.mode && p.llm.mode !== inputs.llmMode) problems.push(`IN-13: resolved llm mode ${inputs.llmMode} differs from policy ${p.llm.mode}`);
+  // IN-13 (llm mode) is a runtime setting: model choice may change during an upgrade without re-planning.
   if (inputs.tools.rewritePlugin && inputs.tools.rewritePlugin !== p.tools.rewrite.plugin) problems.push('IN-10: resolved rewrite plugin differs from policy');
   const { jumps, problems: jp } = inputs.boot.version && inputs.target.minor ? deriveJumps(ctx, inputs.boot.version, inputs.target.minor) : { jumps: [], problems: [] };
   problems.push(...jp);
@@ -76,7 +76,7 @@ export function compilePlan({ ctx, runbook, registry, now = () => new Date() }: 
   phases.push(planPhase(ctx, runbook, registry, 'J0', 'F8'));
   const body: Omit<UpgradePlan, 'planHash' | 'createdAt'> = {
     version: 1, engineVersion: ENGINE_VERSION,
-    hashes: { runbook: runbook.hash, policy: ctx.policy.hash, knowledge: ctx.knowledge.hash, inputs: hashOf(inputs), inventory: hashOf(ctx.inventory) },
+    hashes: { runbook: runbook.hash, policy: ctx.policy.planHash, knowledge: ctx.knowledge.hash, inputs: hashOf(inputs), inventory: hashOf(ctx.inventory) },
     current: { version: inputs.boot.version!, minor: inputs.boot.minor!, source: inputs.boot.source },
     target: { minor: inputs.target.minor!, pin: jumps[jumps.length - 1]!.toPin },
     jumps, phases, slots: { required, warnings }, neededPolicyPaths: needed, javaReleases: neededJavaReleases(ctx, jumps),

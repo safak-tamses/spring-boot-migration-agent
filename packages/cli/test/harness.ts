@@ -50,7 +50,7 @@ tools:
       "3.3->3.4": { recipe: "R34", artifacts: ["org.openrewrite.recipe:rewrite-spring:6.37.1"] }
       "3.4->3.5": { recipe: "R35", artifacts: ["org.openrewrite.recipe:rewrite-spring:6.37.1"] }
 deployment: { environments: ["dev", "test"], ceiling: "test" }
-${extra}`;
+${/^llm:/m.test(extra) ? '' : 'llm: { mode: off, provider: none, prompt: false }\n'}${extra}`;
 }
 
 export const ENTERPRISE_POM = `<?xml version="1.0"?>

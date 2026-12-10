@@ -86,7 +86,8 @@ export class Engine {
     const out: string[] = [];
     if (plan.engineVersion !== ENGINE_VERSION) out.push(`engine version ${plan.engineVersion} != ${ENGINE_VERSION}`);
     if (plan.hashes.runbook !== this.s.runbook.hash) out.push('runbook changed');
-    if (plan.hashes.policy !== this.s.policy.hash) out.push('policy changed');
+    // planHash ignores llm/confluence/artifactory; plans locked before it existed recorded the full file hash.
+    if (plan.hashes.policy !== this.s.policy.planHash && plan.hashes.policy !== this.s.policy.hash) out.push('policy changed');
     // Knowledge locked with the plan must not change; slots bound later (required before F3/F6/F7/F8) are additions, not changes.
     const parse = (h: string): string[] => { try { const v = JSON.parse(h); return Array.isArray(v) ? v : []; } catch { return []; } };
     const now = new Set(parse(this.s.knowledge.hash));

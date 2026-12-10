@@ -71,7 +71,7 @@ Without a TTY the wizard never prompts: missing inputs are reported with the `sb
 |---|---|
 | `SBU_CONFLUENCE_TOKEN`, `SBU_CONFLUENCE_USER` | Confluence read access (Bearer, or Basic with user) |
 | `SBU_ARTIFACTORY_TOKEN`, `SBU_ARTIFACTORY_USER` | Artifactory read access (else `settings.xml` server with the repository id, else anonymous) |
-| `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `SBU_LLM_API_KEY` | Model provider keys (`llm.provider` in policy) |
+| `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `SBU_LLM_API_KEY` | Model provider keys (`llm.provider` in policy; `llm.apiKeyEnv` names another variable) |
 | `SBU_MODEL_SMALL`, `SBU_MODEL_DEFAULT`, `SBU_LLM_SETTINGS` | Model tiers / settings file (names only — files with secrets are rejected) |
 | `SBU_DECIDER` | Identity recorded for approvals |
 
@@ -80,6 +80,12 @@ Policy (`policy.yaml`): `chain.stops/allowedTargets`, `boot.pins` (exact), `java
 Knowledge: Markdown blocks `<!-- slot: SLOT -->` (optional `<!-- scope: 3.5 -->`) followed by a JSON fence, in `knowledge/`, `.spring-upgrade/knowledge/` or the Confluence cache (Confluence code macros titled `slot: X`). Fetched content is a *source*: it becomes usable only after `propose` → human approval → `lock`.
 
 Artefacts live in `.spring-upgrade/` (locks, `user-inputs.json`, `state.json`, `approvals.json`, `evidence/`, `llm/`, report files). Raw Maven/app logs (`logs/`) and caches are git-ignored.
+
+## Models (Copilot by default, or a local LLM)
+
+`llm.provider: copilot` (default when the policy has no `llm` section) uses the VS Code language models (GitHub Copilot). The terminal wizard reaches them through a loopback bridge the extension opens for that process (`SBU_BRIDGE_URL`/`SBU_BRIDGE_TOKEN`, never stored); the panel uses them directly. `llm.provider: local` with `llm.baseUrl` uses any OpenAI-compatible endpoint (Ollama, LM Studio, vLLM, a gateway), with an optional key from `llm.apiKeyEnv`. Without `small`/`default` the recommended allowed model of the provider is used. The wizard asks for the model only when none is usable (or with `--choose-model`) and saves the choice in the policy; "do not ask again" saves `llm.prompt: false`. Model, Confluence and Artifactory settings are not part of the plan hash, so changing them never makes a locked plan stale.
+
+Tokens entered in the wizard are offered to be saved in VS Code SecretStorage through the same bridge, so they are asked once; they are never written to the policy or project files.
 
 ## VS Code extension
 

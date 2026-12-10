@@ -1,6 +1,6 @@
 import { parse as parseYaml } from 'yaml';
 import { SbuError } from '../errors.js';
-import { sha256 } from '../util/hash.js';
+import { hashOf, sha256 } from '../util/hash.js';
 import { isExactVersion, minorOf } from '../util/version.js';
 import type { LoadedPolicy, Policy } from './types.js';
 
@@ -64,7 +64,8 @@ export function validatePolicy(raw: unknown): { policy: Policy; issues: Issue[] 
   const llm = p.llm as Record<string, unknown> | undefined;
   if (llm) {
     if (llm.mode !== undefined && !['off', 'suggest', 'bounded'].includes(String(llm.mode))) issues.push('llm.mode must be off|suggest|bounded');
-    if (llm.provider !== undefined && !['anthropic', 'openai', 'none'].includes(String(llm.provider))) issues.push('llm.provider must be anthropic|openai|none');
+    if (llm.provider !== undefined && !['copilot', 'local', 'anthropic', 'openai', 'none'].includes(String(llm.provider))) issues.push('llm.provider must be copilot|local|anthropic|openai|none');
+    if (llm.provider === 'local' && (typeof llm.baseUrl !== 'string' || !llm.baseUrl)) issues.push('llm.baseUrl is required for provider local (e.g. http://localhost:11434/v1)');
     if (llm.allowedModels !== undefined && !strArr(llm.allowedModels)) issues.push('llm.allowedModels must be a string list');
   }
   for (const key of ['confluence', 'artifactory'] as const) {
@@ -92,9 +93,11 @@ export function parsePolicy(text: string, path: string): LoadedPolicy {
   if (issues.length) throw new SbuError('POLICY_INVALID', `${path} is invalid:\n  - ${issues.join('\n  - ')}`, issues);
   const placeholders: string[] = [];
   collectPlaceholders(policy, '', placeholders);
-  policy.llm = { mode: 'off', provider: 'none', allowedModels: [], ...policy.llm };
+  // Default when the policy has no llm section: Copilot (VS Code language models), bounded and approval-gated.
+  policy.llm = policy.llm ? { mode: 'off', provider: 'none', allowedModels: [], ...policy.llm } : { mode: 'bounded', provider: 'copilot', allowedModels: ['*'] };
   policy.gateContract = { normalizeLineEndings: true, intermediateEnterpriseTolerance: false, ...policy.gateContract };
-  return { path, text, hash: sha256(text), policy, placeholders };
+  const { llm: _l, confluence: _c, artifactory: _a, ...planRelevant } = policy;
+  return { path, text, hash: sha256(text), planHash: hashOf(planRelevant), policy, placeholders };
 }
 
 /** Get a dotted policy path value, e.g. "boot.pins.3.5" (minor keys containing dots are supported). */

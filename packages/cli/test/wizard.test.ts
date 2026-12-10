@@ -16,7 +16,7 @@ function filesUnder(dir: string): string[] {
 test('wizard is registered in help and keeps existing commands', () => {
   const h = helpText();
   for (const c of ['wizard', 'init', 'targets', 'run', 'approve', 'report', 'cost']) assert.match(h, new RegExp(`\\n  ${c}\\s`));
-  assert.match(helpText('wizard'), /sbu wizard \[global options\]/);
+  assert.match(helpText('wizard'), /sbu wizard \[--choose-model\] \[global options\]/);
 });
 
 test('declining the final confirmation writes nothing and never starts the engine', async () => {
@@ -182,22 +182,53 @@ test('cancellation during the engine run returns 130', async () => {
   assert.equal(code, 130, cap.text());
 });
 
-test('model choice: llm off shows no model; configured provider offers only allowed models and a no-model option', async () => {
+test('model choice: a configured provider is used without asking; Copilot and local LLM are chosen once and saved in the policy', async () => {
   const llm = (j: string) => policyYaml(j, 'llm: { mode: suggest, provider: anthropic, allowedModels: ["claude-haiku-*", "claude-sonnet-5-5"], small: "claude-haiku-5-5", pricing: { "claude-haiku-5-5": { inputPerMTok: 1, outputPerMTok: 5 } } }\n');
   const root = project({ policy: llm });
   const cap = captureIo(root);
   const provider = { name: 'fake', complete: async () => ({ text: '{}', inputTokens: 1, outputTokens: 1 }), catalogue: async () => ['claude-haiku-5-5', 'gpt-5', 'claude-sonnet-5-5'] };
-  const p = new ScriptedPrompter([{ text: root }, NO_LOCAL, { select: /3\.5/ }, { select: /Use claude-sonnet-5-5/ }, { confirm: false }]);
+  const p = new ScriptedPrompter([{ text: root }, NO_LOCAL, { select: /3\.5/ }, { confirm: false }]);
   await main(['wizard'], cap.io, { prompter: p, compose: composeWith(new FakeRunner(), { llmProvider: provider }) });
-  const q = p.asked.find((a) => /Model for bounded slots/.test(a.question))!;
-  assert.ok(!q.choices!.some((c) => c.includes('gpt-5')), 'non-allowed catalogue models are not offered');
-  assert.ok(q.choices!.some((c) => /Continue without a model/.test(c)));
-  assert.match(cap.text(), /model\s+fake: claude-sonnet-5-5/);
+  assert.ok(!p.asked.some((a) => /Model for/.test(a.question)), 'configured and available: not asked');
+  assert.match(cap.text(), /model\s+fake: claude-haiku-5-5/);
   const root2 = project({ policy: llm });
   const cap2 = captureIo(root2);
   const code = await main(['wizard', '--model-small', 'gpt-5'], cap2.io, { prompter: new ScriptedPrompter([{ text: root2 }, NO_LOCAL, { select: /3\.5/ }]), compose: composeWith(new FakeRunner(), { llmProvider: provider }) });
   assert.equal(code, 1);
   assert.match(cap2.text(), /not in policy llm\.allowedModels/);
+
+  // models off in the policy, wizard started from VS Code (bridge): Copilot is offered, the recommended model is the default
+  const off = (j: string) => policyYaml(j, 'llm: { mode: off, provider: none }\n');
+  const root3 = project({ policy: off });
+  const http = async (url: string) => url === 'http://127.0.0.1:9/lm/models' ? { status: 200, text: JSON.stringify({ models: ['gpt-4o-mini', 'gpt-4.1', 'claude-sonnet-4'] }) } : { status: 404, text: '' };
+  const cap3 = captureIo(root3, { SBU_BRIDGE_URL: 'http://127.0.0.1:9', SBU_BRIDGE_TOKEN: 'bridge-secret' });
+  const p3 = new ScriptedPrompter([{ text: root3 }, NO_LOCAL, { select: /3\.5/ }, { select: /Copilot \(VS Code\): gpt-4\.1/ }, { confirm: true }, { confirm: false }]);
+  assert.equal(await main(['wizard'], cap3.io, { prompter: p3, compose: composeWith(new FakeRunner(), { http }) }), 0, cap3.text());
+  const q = p3.asked.find((a) => /Model for/.test(a.question))!;
+  assert.ok(q.choices!.some((c) => /gpt-4\.1  \(recommended\)/.test(c)));
+  assert.ok(q.choices!.some((c) => /Local LLM/.test(c)));
+  const pol3 = readFileSync(path.join(root3, 'policy.yaml'), 'utf8');
+  assert.match(pol3, /mode: "bounded"/);
+  assert.match(pol3, /provider: "copilot"/);
+  assert.match(pol3, /small: "gpt-4\.1"/);
+  assert.ok(!pol3.includes('bridge-secret'));
+
+  // local LLM: URL and model asked once, saved; "do not ask again" is remembered
+  const root4 = project({ policy: off });
+  const http4 = async (url: string) => url === 'http://localhost:11434/v1/models' ? { status: 200, text: JSON.stringify({ data: [{ id: 'qwen2.5-coder:14b' }] }) } : { status: 404, text: '' };
+  const p4 = new ScriptedPrompter([{ text: root4 }, NO_LOCAL, { select: /3\.5/ }, { select: /^Local LLM \(OpenAI/ }, { text: 'http://localhost:11434/v1' }, { select: /qwen/ }, { confirm: true }, { confirm: false }]);
+  assert.equal(await main(['wizard'], captureIo(root4).io, { prompter: p4, compose: composeWith(new FakeRunner(), { http: http4 }) }), 0);
+  const pol4 = readFileSync(path.join(root4, 'policy.yaml'), 'utf8');
+  assert.match(pol4, /provider: "local"/);
+  assert.match(pol4, /baseUrl: "http:\/\/localhost:11434\/v1"/);
+  assert.match(pol4, /small: "qwen2\.5-coder:14b"/);
+  const root5 = project({ policy: off });
+  const p5 = new ScriptedPrompter([{ text: root5 }, NO_LOCAL, { select: /3\.5/ }, { select: /do not ask again/ }, { confirm: false }]);
+  await main(['wizard'], captureIo(root5).io, { prompter: p5, compose: composeWith(new FakeRunner()) });
+  assert.match(readFileSync(path.join(root5, 'policy.yaml'), 'utf8'), /prompt: false/);
+  const p6 = new ScriptedPrompter([{ text: root5 }, NO_LOCAL, { select: /3\.5/ }, { confirm: false }]);
+  await main(['wizard'], captureIo(root5).io, { prompter: p6, compose: composeWith(new FakeRunner()) });
+  assert.equal(p6.remaining, 0, 'not asked again');
 });
 
 test('enterprise parent: the current Boot version comes from the effective POM instead of a prompt', async () => {
@@ -338,4 +369,24 @@ test('upgrade in progress on the work branch: the source version comes from the 
   assert.equal(code, 0, cap.text());
   assert.match(cap.text(), /upgrade in progress on upgrade\/spring-boot-3\.5: source Boot 3\.3\.2/);
   assert.match(cap.text(), /Spring Boot\s+3\.3\.2 → 3\.5/);
+});
+
+test('a token entered once is saved in VS Code secure storage through the extension bridge, never in files', async () => {
+  const { createServer } = await import('node:http');
+  const received: { auth?: string; body: string }[] = [];
+  const server = createServer((req, res) => { let b = ''; req.on('data', (c) => { b += c; }); req.on('end', () => { received.push({ auth: req.headers.authorization, body: b }); res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"ok":true}'); }); });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+  const port = (server.address() as { port: number }).port;
+  try {
+    const root = project({ policy: confPolicy });
+    const cap = captureIo(root, { SBU_BRIDGE_URL: `http://127.0.0.1:${port}`, SBU_BRIDGE_TOKEN: 'b-token' });
+    const p = new ScriptedPrompter([{ text: root }, { select: /Enter a token/ }, { secret: TOKEN }, { confirm: true }, NO_LOCAL, { select: /3\.5/ }, { confirm: false }]);
+    await main(['wizard'], cap.io, { prompter: p, compose: composeWith(new FakeRunner(), { http: fakeHttp([]) }) });
+    assert.equal(p.remaining, 0, cap.text());
+    assert.equal(received.length, 1);
+    assert.equal(received[0]!.auth, 'Bearer b-token');
+    assert.deepEqual(JSON.parse(received[0]!.body), { kind: 'confluence', token: TOKEN });
+    assert.match(cap.text(), /confluence token saved in VS Code secure storage/);
+    for (const f of [...filesUnder(path.join(root, '.spring-upgrade')), path.join(root, 'policy.yaml')]) assert.ok(!readFileSync(f, 'utf8').includes(TOKEN), `token leaked into ${f}`);
+  } finally { server.close(); }
 });
