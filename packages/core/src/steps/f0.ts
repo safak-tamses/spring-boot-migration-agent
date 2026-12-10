@@ -5,7 +5,7 @@ import type { ResolvedInputs, UpgradePlan } from '../planner/types.js';
 import { scanInventory, type Inventory } from '../inventory/scan.js';
 import { javaFor } from '../policy/chain.js';
 import { BOOT_BOM, CLOUD_BOM, cloudVersionOf, javaReleaseOf } from '../pom/boot.js';
-import { child, childrenNamed, parseXml, path as xpath, textOf } from '../pom/xml.js';
+import { parseEffectivePom as parseEffective, type EffectiveProject } from '../pom/effective.js';
 import { projectFacts } from '../registry/facts.js';
 import { detectCurrentBoot } from '../targets/index.js';
 import { hashOf } from '../util/hash.js';
@@ -29,20 +29,6 @@ const F0_1: StepExecutor = {
     return passed(`environment locked (Maven ${m.mavenVersion}, JDKs ${Object.keys(m.jdkHomes).join(', ')})`, { envHash: m.envHash, maven: m.mavenVersion });
   },
 };
-
-interface EffectiveProject { artifactId: string; boot?: string; java?: string; cloud?: string }
-
-function parseEffective(text: string): EffectiveProject[] {
-  const root = parseXml(text);
-  const projects = root.name === 'projects' ? childrenNamed(root, 'project') : [root];
-  return projects.map((p) => {
-    const deps = childrenNamed(xpath(p, 'dependencyManagement', 'dependencies'), 'dependency');
-    const ver = (g: string, a: string) => deps.find((d) => textOf(d, 'groupId') === g && textOf(d, 'artifactId') === a)?.children.find((c) => c.name === 'version')?.text;
-    const props = child(p, 'properties');
-    const prop = (n: string) => props?.children.find((c) => c.name === n)?.text;
-    return { artifactId: textOf(p, 'artifactId') ?? '', boot: ver('org.springframework.boot', 'spring-boot'), java: prop('maven.compiler.release') ?? prop('java.version') ?? prop('maven.compiler.target'), cloud: ver('org.springframework.cloud', 'spring-cloud-commons') };
-  });
-}
 
 const F0_2: StepExecutor = {
   id: 'F0.2', async run(ctx) {

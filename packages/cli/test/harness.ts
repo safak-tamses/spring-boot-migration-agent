@@ -53,11 +53,35 @@ deployment: { environments: ["dev", "test"], ceiling: "test" }
 ${extra}`;
 }
 
-export function project(opts: { boot?: string; policy?: (jdk: string) => string; gradle?: boolean } = {}): string {
+export const ENTERPRISE_POM = `<?xml version="1.0"?>
+<project>
+    <modelVersion>4.0.0</modelVersion>
+    <parent>
+        <groupId>com.corp.pom</groupId>
+        <artifactId>root-pom-spring-boot</artifactId>
+        <version>3.3.2-SNAPSHOT</version>
+    </parent>
+    <groupId>com.example</groupId>
+    <artifactId>demo</artifactId>
+    <version>1.0</version>
+    <properties>
+        <java.version>17</java.version>
+    </properties>
+</project>
+`;
+
+export const effectivePomFor = (boot: string) => `<?xml version="1.0"?>
+<project><artifactId>demo</artifactId><properties><java.version>17</java.version></properties>
+<dependencyManagement><dependencies>
+<dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot</artifactId><version>${boot}</version></dependency>
+</dependencies></dependencyManagement></project>
+`;
+
+export function project(opts: { boot?: string; pom?: string; policy?: (jdk: string) => string; gradle?: boolean } = {}): string {
   const root = mkdtempSync(path.join(tmpdir(), 'sbu-cli-'));
   const jdk = fakeJdk(root + '-jdk', 17);
   if (opts.gradle) writeFileSync(path.join(root, 'build.gradle'), 'plugins {}\n');
-  else writeFileSync(path.join(root, 'pom.xml'), POM(opts.boot));
+  else writeFileSync(path.join(root, 'pom.xml'), opts.pom ?? POM(opts.boot));
   if (opts.policy !== undefined || !opts.gradle) writeFileSync(path.join(root, 'policy.yaml'), (opts.policy ?? ((j) => policyYaml(j)))(jdk));
   writeFileSync(path.join(root, '.gitignore'), 'target/\n');
   const git = (...a: string[]) => execFileSync('git', a, { cwd: root, stdio: 'ignore' });
@@ -71,6 +95,8 @@ export function project(opts: { boot?: string; policy?: (jdk: string) => string;
 export class FakeRunner implements ProcessRunner {
   calls: { command: string; args: string[] }[] = [];
   private real = new NodeProcessRunner();
+  /** Effective POM written for help:effective-pom (-Doutput=...); undefined makes the goal fail. */
+  effectivePom?: string;
   async run(command: string, args: string[], opts: Parameters<ProcessRunner['run']>[2]) {
     const base = command.split('/').pop()!;
     if (base === 'git') return this.real.run(command, args, opts);
@@ -78,6 +104,12 @@ export class FakeRunner implements ProcessRunner {
     const res = (stdout: string, stderr = '', code = 0) => ({ command, args, cwd: opts.cwd, code, stdout, stderr, timedOut: false, durationMs: 1 });
     if (base === 'java') return res('', 'openjdk version "17.0.9" 2023-10-17');
     if (args.includes('-v')) return res('Apache Maven 3.9.9');
+    if (args.includes('help:effective-pom')) {
+      const out = args.find((a) => a.startsWith('-Doutput='))!.slice('-Doutput='.length);
+      if (this.effectivePom === undefined) return res('[ERROR] Non-resolvable parent POM', '', 1);
+      writeFileSync(path.isAbsolute(out) ? out : path.join(opts.cwd ?? '.', out), this.effectivePom);
+      return res('[INFO] BUILD SUCCESS');
+    }
     return res('[INFO] BUILD SUCCESS');
   }
   get mavenGoals(): string[] { return this.calls.filter((c) => c.command === 'mvn').flatMap((c) => c.args.filter((a) => !a.startsWith('-'))); }

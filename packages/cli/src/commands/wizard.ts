@@ -3,7 +3,7 @@ import * as path from 'node:path';
 import {
   artifactoryConfig, ARTIFACTORY_ENV, buildReport, cacheManifest, CancelledError, collectRepoFiles, confluenceConfig, CONFLUENCE_ENV, deriveJumps,
   EXIT_CODES, GATE_CONTRACT_VERSION, ga, isPlaceholder, javaReleaseOf, loadPolicyFile, locatePolicy, ModelSelection, neededPolicyPaths, NodeFileSystem,
-  parseJavaRelease, PATHS, previewConfluence, readUserInputs, SbuError, SLOT_IDS, unresolvedPaths, validateUserInputs, writeReport,
+  parseJavaRelease, PATHS, resolveEffectiveBoot, type PomFile, previewConfluence, readUserInputs, SbuError, SLOT_IDS, unresolvedPaths, validateUserInputs, writeReport,
   type Approval, type Composed, type Credentials, type KnowledgeView, type LoadedPolicy, type LocalStart, type ProjectFacts, type RunResult,
   type TargetOption, type UpgradeReport, type UserInputs, type UserInputsPatch,
 } from '@spring-upgrade/core';
@@ -94,7 +94,15 @@ class Wizard {
     if (ui.declaredCurrentBoot && inspected.current.version && !inspected.current.version.startsWith(ui.declaredCurrentBoot)) {
       throw new SbuError('INPUT_INVALID', `user-inputs.json declares current Boot ${ui.declaredCurrentBoot} but the POM says ${inspected.current.version}; the wizard does not change the source project — fix the declaration with sbu inputs --declared-current`);
     }
-    if (!inspected.current.version && !ui.declaredCurrentBoot) {
+    let effectiveBoot: string | undefined;
+    if (!inspected.current.version && inspected.current.source !== 'mixed') {
+      effectiveBoot = await this.effectiveBoot(c, rootJava, repo.poms[0]!, inspected.current.refs.some((r) => r.kind === 'enterprise-parent'));
+      if (effectiveBoot && ui.declaredCurrentBoot && !effectiveBoot.startsWith(ui.declaredCurrentBoot)) {
+        throw new SbuError('INPUT_INVALID', `user-inputs.json declares current Boot ${ui.declaredCurrentBoot} but the effective POM resolves ${effectiveBoot}; fix the declaration with sbu inputs --declared-current`);
+      }
+      if (effectiveBoot && ui.declaredCurrentBoot !== effectiveBoot) plan.patch.declaredCurrentBoot = effectiveBoot;
+    }
+    if (!inspected.current.version && !effectiveBoot && !ui.declaredCurrentBoot) {
       if (inspected.current.source === 'mixed') throw new SbuError('INPUT_INVALID', `reactor modules declare different Boot versions (${inspected.current.reason}); align them first`);
       const v = await this.ask('Current Spring Boot version (verified against the effective POM in F0.2)', { validate: (x) => /^\d+\.\d+(\.\d+)?$/.test(x) ? undefined : 'use x.y or x.y.z' });
       plan.patch.declaredCurrentBoot = v;
@@ -124,7 +132,7 @@ class Wizard {
     const finalInputs: UserInputs = { ...ui, ...plan.patch, version: 1 };
     const issues = validateUserInputs(plan.policy.policy, finalInputs);
     if (issues.length) throw new SbuError('INPUT_INVALID', `inputs invalid:\n  - ${issues.join('\n  - ')}`);
-    this.summary(plan, inspected.current.version ?? plan.patch.declaredCurrentBoot ?? '?', finalInputs);
+    this.summary(plan, inspected.current.version ?? effectiveBoot ?? plan.patch.declaredCurrentBoot ?? ui.declaredCurrentBoot ?? '?', finalInputs);
     const go = this.interactive ? await this.p.confirm('Write these inputs, sync knowledge and start the upgrade workflow?', { default: false }) : !!this.ctx.opts.yes;
     if (!go) {
       this.say(this.interactive ? '\nNot confirmed. Nothing was written: project inputs, knowledge cache and project files are unchanged.' : '\nNon-interactive session without --yes: summary only. Nothing was written.');
@@ -146,6 +154,23 @@ class Wizard {
     try { await writeReport(c.fs, report); } catch (e) { this.say(`  ! report not written: ${(e as Error).message}`); }
     this.finalSummary(report, c);
     return EXIT_CODES[result.outcome];
+  }
+
+  /** Boot version from Maven's effective POM when the POM text does not state it (enterprise parent, foreign BOM). Read-only. */
+  private async effectiveBoot(c: Composed, java: number | undefined, rootPom: PomFile, enterpriseKnown: boolean): Promise<string | undefined> {
+    const jdk = java !== undefined && c.policy.policy.java.jdkHomes[String(java)] && !isPlaceholder(c.policy.policy.java.jdkHomes[String(java)]) ? java : undefined;
+    this.say(`  resolving the effective POM with Maven (help:effective-pom${jdk ? `, JDK ${jdk}` : ''}); this can take a minute on the first run…`);
+    const r = await resolveEffectiveBoot(c.maven, { jdk, signal: this.ctx.signal });
+    if (r.error || !r.version) {
+      this.say(`  ! effective POM: ${r.error ?? 'no Boot version'}`);
+      return undefined;
+    }
+    this.say(`  Boot (effective POM)  ${r.version}`);
+    const parent = rootPom.parent();
+    if (parent && !enterpriseKnown && ga(parent) !== 'org.springframework.boot:spring-boot-starter-parent') {
+      this.say(`  note: Boot comes through parent ${ga(parent)}:${parent.version}. Add it to policy enterprise.parents (and approve ENT_LIB_PINS knowledge) so upgrades bump the parent version.`);
+    }
+    return r.version;
   }
 
   private async ask(q: string, opts: { default?: string; validate?: (v: string) => string | undefined } = {}): Promise<string> {

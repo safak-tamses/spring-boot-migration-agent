@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import * as path from 'node:path';
-import { POLICY_CANDIDATES, readUserInputs, writeUserInputs, targetOptions, describeTarget, selectTarget, collectRepoFiles, detectCurrentBoot, ModelSelection, type UserInputsPatch } from '@spring-upgrade/core';
+import { POLICY_CANDIDATES, readUserInputs, writeUserInputs, targetOptions, describeTarget, selectTarget, collectRepoFiles, detectCurrentBoot, ModelSelection, resolveEffectiveBoot, isPlaceholder, javaReleaseOf, parseJavaRelease, type UserInputsPatch } from '@spring-upgrade/core';
 import { openEngine, describeModels, syncKnowledge } from '@spring-upgrade/core/node';
 import { EXAMPLE_POLICY } from '@spring-upgrade/cli/example-policy';
 import { Controller } from './controller.js';
@@ -117,8 +117,30 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     const repo = await collectRepoFiles(c.fs);
     const current = detectCurrentBoot(repo.poms, c.policy.policy.enterprise?.parents ?? []);
     const ui = await readUserInputs(c.fs);
-    const opts = await targetOptions(c.policy.policy, current.version ?? ui.declaredCurrentBoot, c.catalog);
-    const pick = await vscode.window.showQuickPick(opts.map((o) => ({ label: o.minor, description: describeTarget(o), detail: o.selectable ? undefined : `not selectable: ${o.reason}`, o })), { title: `Target (current ${current.version ?? 'unresolved'}) — policy targets only` });
+    let currentVersion = current.version ?? ui.declaredCurrentBoot;
+    if (!currentVersion && current.source !== 'mixed') {
+      // Enterprise parent / foreign BOM: ask Maven for the effective POM (read-only, output outside the repo).
+      const java = parseJavaRelease(javaReleaseOf(repo.poms[0]!));
+      const jdk = java !== undefined && c.policy.policy.java.jdkHomes[String(java)] && !isPlaceholder(c.policy.policy.java.jdkHomes[String(java)]) ? java : undefined;
+      const eff = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Spring Upgrade: resolving the effective POM with Maven…', cancellable: true }, (_p, token) => {
+        const ac = new AbortController();
+        token.onCancellationRequested(() => ac.abort());
+        return resolveEffectiveBoot(c.maven, { jdk, signal: ac.signal });
+      });
+      if (eff.version) {
+        currentVersion = eff.version;
+        await writeUserInputs(c.fs, c.policy.policy, { declaredCurrentBoot: eff.version });
+        output.appendLine(`Current Boot ${eff.version} resolved from the effective POM.`);
+      } else {
+        output.appendLine(`Effective POM: ${eff.error ?? 'no Boot version'}\n${eff.log.slice(-4000)}`);
+        const v = await vscode.window.showInputBox({ title: 'Current Spring Boot version', prompt: `Effective POM could not be resolved (${eff.error ?? 'no Boot version'}). Enter the current version; F0.2 verifies it.`, validateInput: (x) => /^\d+\.\d+(\.\d+)?$/.test(x) ? undefined : 'use x.y or x.y.z' });
+        if (!v) return;
+        currentVersion = v;
+        await writeUserInputs(c.fs, c.policy.policy, { declaredCurrentBoot: v });
+      }
+    }
+    const opts = await targetOptions(c.policy.policy, currentVersion, c.catalog);
+    const pick = await vscode.window.showQuickPick(opts.map((o) => ({ label: o.minor, description: describeTarget(o), detail: o.selectable ? undefined : `not selectable: ${o.reason}`, o })), { title: `Target (current ${currentVersion ?? 'unresolved'}) — policy targets only` });
     if (!pick) return;
     await selectTarget(c.fs, c.policy.policy, opts, pick.o.minor);
     await controller.refresh();

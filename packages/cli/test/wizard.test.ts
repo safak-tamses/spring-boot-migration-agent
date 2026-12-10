@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import * as path from 'node:path';
 import { main, helpText } from '../src/main.js';
-import { captureIo, composeWith, FakeRunner, fakeHttp, policyYaml, project, ScriptedPrompter } from './harness.js';
+import { captureIo, composeWith, effectivePomFor, ENTERPRISE_POM, FakeRunner, fakeHttp, policyYaml, project, ScriptedPrompter } from './harness.js';
 
 const TOKEN = 'conf-secret-token-98765';
 const NO_LOCAL = { select: /^No/ };
@@ -198,4 +198,32 @@ test('model choice: llm off shows no model; configured provider offers only allo
   const code = await main(['wizard', '--model-small', 'gpt-5'], cap2.io, { prompter: new ScriptedPrompter([{ text: root2 }, NO_LOCAL, { select: /3\.5/ }]), compose: composeWith(new FakeRunner(), { llmProvider: provider }) });
   assert.equal(code, 1);
   assert.match(cap2.text(), /not in policy llm\.allowedModels/);
+});
+
+test('enterprise parent: the current Boot version comes from the effective POM instead of a prompt', async () => {
+  const root = project({ pom: ENTERPRISE_POM });
+  const runner = new FakeRunner();
+  runner.effectivePom = effectivePomFor('3.3.2');
+  const cap = captureIo(root);
+  const p = new ScriptedPrompter([{ text: root }, NO_LOCAL, { select: /3\.5/ }, { confirm: false }]);
+  const code = await main(['wizard'], cap.io, { prompter: p, compose: composeWith(runner) });
+  assert.equal(code, 0, cap.text());
+  assert.equal(p.remaining, 0);
+  assert.ok(!p.asked.some((a) => /Current Spring Boot version/.test(a.question)), 'no version prompt');
+  assert.match(cap.text(), /Boot \(effective POM\)\s+3\.3\.2/);
+  assert.match(cap.text(), /parent com\.corp\.pom:root-pom-spring-boot:3\.3\.2-SNAPSHOT\. Add it to policy enterprise\.parents/);
+  assert.deepEqual(runner.mavenGoals, ['help:effective-pom'], 'only the read-only effective POM goal ran');
+  assert.equal(existsSync(path.join(root, '.spring-upgrade')), false);
+  assert.equal(existsSync(path.join(root, 'target')), false, 'effective POM output stays outside the project');
+});
+
+test('enterprise parent: when Maven cannot resolve the effective POM the wizard falls back to asking', async () => {
+  const root = project({ pom: ENTERPRISE_POM });
+  const runner = new FakeRunner();
+  const cap = captureIo(root);
+  const p = new ScriptedPrompter([{ text: root }, { text: '3.3.2' }, NO_LOCAL, { select: /3\.5/ }, { confirm: false }]);
+  const code = await main(['wizard'], cap.io, { prompter: p, compose: composeWith(runner) });
+  assert.equal(code, 0, cap.text());
+  assert.equal(p.remaining, 0);
+  assert.match(cap.text(), /effective POM: help:effective-pom failed/);
 });

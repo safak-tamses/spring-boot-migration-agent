@@ -17,7 +17,7 @@ Requires Node.js ≥ 20.12 (22 or 24 LTS recommended), Git, Maven (or `mvnw`) an
 ```sh
 npm ci            # or npm install
 npm run build     # embeds the runbook, compiles core/cli/vscode, bundles the extension
-npm test          # 81 unit/integration tests (core gates, planner, engine R7, CLI, wizard, TTY prompts)
+npm test          # 83 unit/integration tests (core gates, planner, engine R7, CLI, wizard, TTY prompts)
 npm run verify    # tests + runbook/registry/executor/evaluator parity
 npm link -w packages/cli   # optional: puts `sbu` on PATH
 npm run package:vscode     # builds packages/vscode/spring-upgrade-agent-1.0.0.vsix
@@ -56,7 +56,7 @@ Exit codes: `0` complete/paused, `2` blocked, `3` failed/STOP, `130` cancelled, 
 1. **Project** — current directory or `--repo`; in a TTY you can type another path. Maven only (Gradle is rejected).
 2. **Policy** — same lookup as every command (`--policy`, `policy.yaml`, `.spring-upgrade/policy.yaml`, `.spring-upgrade/policy/policy.yaml`). Invalid policies stop with the validation errors.
 3. **Services** — shows the policy's Confluence scope and Artifactory repository. Credentials come from `SBU_CONFLUENCE_TOKEN` / `SBU_ARTIFACTORY_TOKEN` (plus optional `SBU_*_USER`) or Maven `settings.xml`; in a TTY a **masked** prompt is offered when they are missing. Session overrides are offered only when the policy declares a service but leaves it incomplete. Credentials are never accepted as arguments and never written to files, reports, logs or model prompts.
-4. **Inspection and inputs** — POM/module count, Boot source/version, Java, Spring Cloud, Git branch; asks only for what the core cannot determine (base branch when detached or conflicting, change request when required, local startup IN-11, current version when unresolvable). A declared version that contradicts the POM is an error.
+4. **Inspection and inputs** — POM/module count, Boot source/version, Java, Spring Cloud, Git branch; when the POM text does not state the Boot version (enterprise parent such as `com.corp:root-pom-spring-boot`, foreign BOM) it runs the read-only `mvn help:effective-pom` (output in a temp directory, nothing written to the project) and uses the resolved version; it asks only for what still cannot be determined (base branch when detached or conflicting, change request when required, local startup IN-11, current version only if Maven cannot resolve the effective POM). A declared version that contradicts the POM is an error.
 5. **Preview (read-only)** — Confluence pages in scope (no cache write), target list computed by the core from policy stops/allowedTargets/exact pins with catalog availability; non-selectable targets are shown disabled with the reason. If a value the chosen path needs is still a placeholder, the wizard stops — it never fills pins, recipes or JDK paths.
 6. **Model** — only models configured for the provider and accepted by `llm.allowedModels`, plus “continue without a model”. `llm.mode: off`, replay-only, slot rules and budgets are never overridden.
 7. **Final summary and confirmation** — declining writes nothing (no `user-inputs.json`, no cache, no engine run).
