@@ -24,3 +24,21 @@ test('commit skips paths the project .gitignore excludes (e.g. .spring-upgrade/)
   assert.ok(sha);
   assert.equal(execFileSync('git', ['show', '--name-only', '--format=', 'HEAD'], { cwd: root }).toString().trim(), 'pom.xml');
 });
+
+test("commit('all') works when the project .gitignore lists the runtime directory", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'sbu-git-'));
+  const git = (...a: string[]) => execFileSync('git', a, { cwd: root, stdio: 'ignore' });
+  git('init', '-q', '-b', 'main');
+  writeFileSync(path.join(root, '.gitignore'), '.spring-upgrade\ntarget/\n');
+  writeFileSync(path.join(root, 'pom.xml'), '<project/>');
+  git('add', '-A'); git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'init');
+  mkdirSync(path.join(root, '.spring-upgrade'));
+  mkdirSync(path.join(root, 'target'));
+  writeFileSync(path.join(root, '.spring-upgrade/state.json'), '{}');
+  writeFileSync(path.join(root, 'target/x.class'), '');
+  writeFileSync(path.join(root, 'pom.xml'), '<project><dependencies/></project>');
+  const ops = new GitOps(new Exec(new NodeProcessRunner(), root), root);
+  const sha = await ops.commit('all', 'step');
+  assert.ok(sha);
+  assert.equal(execFileSync('git', ['show', '--name-only', '--format=', 'HEAD'], { cwd: root }).toString().trim(), 'pom.xml');
+});

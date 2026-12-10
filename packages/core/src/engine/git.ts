@@ -46,18 +46,30 @@ export class GitOps {
   async branchAt(name: string, sha: string): Promise<void> { await this.git(['branch', '-f', name, sha]); }
 
   async commit(paths: string[] | 'all', message: string): Promise<string | undefined> {
-    if (paths === 'all') await this.git(['add', '-A', '--', '.', ':(exclude,glob)**/target/**', `:(exclude,glob)${RUNTIME_DIR}/**`]);
+    if (paths === 'all') await this.add(['.', ':(exclude,glob)**/target/**', `:(exclude,glob)${RUNTIME_DIR}/**`]);
     else {
       // Paths the repository ignores (e.g. a project .gitignore that lists .spring-upgrade/) are not forced in:
       // they stay local evidence and the commit covers the rest.
       const tracked: string[] = [];
       for (const p of paths) if (!(await this.ignored(p))) tracked.push(p);
-      if (tracked.length) await this.git(['add', '-A', '--', ...tracked]);
+      if (tracked.length) await this.add(tracked);
     }
     const staged = await this.git(['diff', '--cached', '--name-only']);
     if (!staged) return undefined;
     await this.git(['-c', 'user.name=Spring Upgrade Agent', '-c', 'user.email=sbu@localhost', 'commit', '-q', '--no-verify', '-m', message]);
     return this.head();
+  }
+
+  /**
+   * git add -A for pathspecs. When a pathspec (even an exclude) names an ignored directory, git still stages
+   * everything else but exits 1 with "paths are ignored by one of your .gitignore files"; that case is not an error.
+   */
+  private async add(pathspecs: string[]): Promise<void> {
+    const r = await this.exec.run('git', ['-c', 'advice.addIgnoredFile=false', 'add', '-A', '--', ...pathspecs], { cwd: this.root, timeoutMs: 120000 });
+    if (r.code === 0) return;
+    const out = `${r.stderr}\n${r.stdout}`;
+    if (/ignored by one of your \.gitignore files/i.test(out) && !/^(fatal|error):/im.test(out)) return;
+    throw new SbuError('GIT', `git add failed: ${out.trim().split('\n').slice(-3).join(' ')}`);
   }
 
   /** True when git ignores the path and it has no tracked content (git add would refuse it). */
