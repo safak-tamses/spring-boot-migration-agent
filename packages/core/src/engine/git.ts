@@ -1,0 +1,83 @@
+import { SbuError } from '../errors.js';
+import type { Exec } from '../exec.js';
+import { RUNTIME_DIR } from './paths.js';
+
+export interface CommitInfo { sha: string; subject: string; kind?: string; step?: string }
+
+/** Git boundary. No push, no stash, no PR: those stay with the developer (R12). */
+export class GitOps {
+  constructor(private readonly exec: Exec, private readonly root: string) {}
+
+  private async gitRaw(args: string[], allowFail = false): Promise<string> {
+    const r = await this.exec.run('git', args, { cwd: this.root, timeoutMs: 120000 });
+    if (r.code !== 0 && !allowFail) throw new SbuError('GIT', `git ${args[0]} failed: ${(r.stderr || r.stdout).trim().split('\n').slice(-3).join(' ')}`);
+    return r.stdout;
+  }
+
+  private async git(args: string[], allowFail = false): Promise<string> { return (await this.gitRaw(args, allowFail)).trim(); }
+
+  async isRepo(): Promise<boolean> {
+    const r = await this.exec.run('git', ['rev-parse', '--is-inside-work-tree'], { cwd: this.root });
+    return r.code === 0 && r.stdout.trim() === 'true';
+  }
+
+  async currentBranch(): Promise<string | undefined> {
+    const b = await this.git(['rev-parse', '--abbrev-ref', 'HEAD'], true);
+    return b && b !== 'HEAD' ? b : undefined;
+  }
+
+  async head(): Promise<string> { return this.git(['rev-parse', 'HEAD']); }
+
+  async branchExists(name: string): Promise<boolean> {
+    const r = await this.exec.run('git', ['show-ref', '--verify', '--quiet', `refs/heads/${name}`], { cwd: this.root });
+    return r.code === 0;
+  }
+
+  /** Dirty paths, excluding build output (target/) and, optionally, the runtime directory. */
+  async dirty(opts: { includeRuntime?: boolean } = {}): Promise<string[]> {
+    const out = await this.gitRaw(['status', '--porcelain', '--untracked-files=all']);
+    return out.split('\n').filter(Boolean).map((l) => l.slice(3).replace(/^"|"$/g, '').split(' -> ').pop()!)
+      .filter((p) => !/(^|\/)target\//.test(p))
+      .filter((p) => opts.includeRuntime || !(p === RUNTIME_DIR || p.startsWith(`${RUNTIME_DIR}/`)));
+  }
+
+  async checkout(branch: string): Promise<void> { await this.git(['checkout', '-q', branch]); }
+  async createBranch(name: string, from: string): Promise<void> { await this.git(['checkout', '-q', '-b', name, from]); }
+  async branchAt(name: string, sha: string): Promise<void> { await this.git(['branch', '-f', name, sha]); }
+
+  async commit(paths: string[] | 'all', message: string): Promise<string | undefined> {
+    if (paths === 'all') await this.git(['add', '-A', '--', '.', ':(exclude,glob)**/target/**', `:(exclude,glob)${RUNTIME_DIR}/**`]);
+    else if (paths.length) await this.git(['add', '-A', '--', ...paths]);
+    const staged = await this.git(['diff', '--cached', '--name-only']);
+    if (!staged) return undefined;
+    await this.git(['-c', 'user.name=Spring Upgrade Agent', '-c', 'user.email=sbu@localhost', 'commit', '-q', '--no-verify', '-m', message]);
+    return this.head();
+  }
+
+  async resetHard(sha: string): Promise<void> { await this.git(['reset', '-q', '--hard', sha]); }
+  async cleanUntracked(paths: string[]): Promise<void> { if (paths.length) await this.git(['clean', '-fdq', '--', ...paths]); }
+  async restore(paths: string[]): Promise<void> { if (paths.length) await this.git(['checkout', '-q', 'HEAD', '--', ...paths], true); }
+
+  async diff(from?: string, paths: string[] = []): Promise<string> {
+    return this.git(['diff', '--no-color', '--no-ext-diff', ...(from ? [from] : []), '--', ...(paths.length ? paths : ['.', ':(exclude).spring-upgrade/**'])]);
+  }
+
+  async commitsSince(sha: string): Promise<CommitInfo[]> {
+    const out = await this.git(['log', '--format=%H%x1f%s%x1f%b%x1e', `${sha}..HEAD`], true);
+    return out.split('\x1e').map((s) => s.trim()).filter(Boolean).map((rec) => {
+      const [hash, subject, body] = rec.split('\x1f');
+      return { sha: hash!, subject: subject ?? '', kind: /Sbu-Kind:\s*(\w+)/.exec(body ?? '')?.[1], step: /Sbu-Step:\s*([\w.]+)/.exec(body ?? '')?.[1] };
+    }).reverse();
+  }
+
+  async treeHash(): Promise<string> { return this.git(['rev-parse', 'HEAD^{tree}']); }
+
+  async changedFiles(from: string): Promise<string[]> {
+    return (await this.git(['diff', '--name-only', from, 'HEAD', '--', '.', `:(exclude,glob)${RUNTIME_DIR}/**`])).split('\n').filter(Boolean);
+  }
+}
+
+export function commitMessage(key: string, step: string | undefined, kind: string, summary: string, extra: Record<string, string> = {}): string {
+  const trailers = [`Sbu-Kind: ${kind}`, ...(step ? [`Sbu-Step: ${step}`] : []), `Sbu-Phase: ${key}`, ...Object.entries(extra).map(([k, v]) => `${k}: ${v}`)];
+  return `sbu(${key}): ${kind}${step ? ` ${step}` : ''} ${summary}`.slice(0, 120) + `\n\n${trailers.join('\n')}\n`;
+}

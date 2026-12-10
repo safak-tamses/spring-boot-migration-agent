@@ -1,0 +1,201 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import * as path from 'node:path';
+import { main, helpText } from '../src/main.js';
+import { captureIo, composeWith, FakeRunner, fakeHttp, policyYaml, project, ScriptedPrompter } from './harness.js';
+
+const TOKEN = 'conf-secret-token-98765';
+const NO_LOCAL = { select: /^No/ };
+
+function filesUnder(dir: string): string[] {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => path.join(e.parentPath, e.name));
+}
+
+test('wizard is registered in help and keeps existing commands', () => {
+  const h = helpText();
+  for (const c of ['wizard', 'init', 'targets', 'run', 'approve', 'report', 'cost']) assert.match(h, new RegExp(`\\n  ${c}\\s`));
+  assert.match(helpText('wizard'), /sbu wizard \[global options\]/);
+});
+
+test('declining the final confirmation writes nothing and never starts the engine', async () => {
+  const root = project();
+  const runner = new FakeRunner();
+  const cap = captureIo(root);
+  const p = new ScriptedPrompter([{ text: root }, NO_LOCAL, { select: /3\.5/ }, { confirm: false }]);
+  const code = await main(['wizard'], cap.io, { prompter: p, compose: composeWith(runner) });
+  assert.equal(code, 0, cap.text());
+  assert.equal(p.remaining, 0);
+  assert.match(cap.text(), /Nothing was written/);
+  assert.equal(existsSync(path.join(root, '.spring-upgrade')), false);
+  assert.deepEqual(runner.calls, [], 'no Maven/Java process ran before confirmation');
+  // detection and exact pins were shown
+  assert.match(cap.text(), /3\.3\.2 \(parent\)/);
+  assert.match(cap.text(), /exact pin 3\.5\.16/);
+  assert.match(cap.text(), /J1 3\.3->3\.4→3\.4\.13, J2 3\.4->3\.5→3\.5\.16/);
+});
+
+test('target list is policy-only: intermediate stops are shown but disabled', async () => {
+  const root = project();
+  const cap = captureIo(root);
+  const p = new ScriptedPrompter([{ text: root }, NO_LOCAL, { select: /3\.4/ }, { confirm: false }]);
+  await main(['wizard'], cap.io, { prompter: p, compose: composeWith(new FakeRunner()) });
+  const targetPrompt = p.asked.find((a) => /Target Spring Boot/.test(a.question))!;
+  assert.deepEqual(targetPrompt.choices!.map((c) => c.replace(/ \[.*/, '')), ['Spring Boot 3.4 → 3.4.13', 'Spring Boot 3.5 → 3.5.16']);
+  const root2 = project({ policy: (j) => policyYaml(j).replace('allowedTargets: ["3.4", "3.5"]', 'allowedTargets: ["3.5"]') });
+  const p2 = new ScriptedPrompter([{ text: root2 }, NO_LOCAL, { select: /3\.4/ }]);
+  const cap2 = captureIo(root2);
+  const code = await main(['wizard'], cap2.io, { prompter: p2, compose: composeWith(new FakeRunner()) });
+  assert.equal(code, 1);
+  assert.match(cap2.text(), /choice is disabled: not an allowed target/);
+});
+
+test('a placeholder the plan needs stops the wizard; the model never fills it', async () => {
+  const root = project({ policy: (j) => policyYaml(j).replace('"3.4": "3.4.13", ', '"3.4": "<approved 3.4.x>", ') });
+  const cap = captureIo(root);
+  const p = new ScriptedPrompter([{ text: root }, NO_LOCAL, { select: /3\.5/ }]);
+  const code = await main(['wizard'], cap.io, { prompter: p, compose: composeWith(new FakeRunner()) });
+  assert.equal(code, 1);
+  assert.match(cap.text(), /error \[TARGET_INVALID\]: no selectable target|choice is disabled: no exact Boot pin for 3\.4/);
+  assert.equal(existsSync(path.join(root, '.spring-upgrade')), false);
+});
+
+test('Gradle projects and missing policies are rejected with actionable errors', async () => {
+  const g = project({ gradle: true, policy: (j) => policyYaml(j) });
+  const cap = captureIo(g);
+  assert.equal(await main(['wizard', '--repo', g], cap.io, { prompter: new ScriptedPrompter([]), compose: composeWith(new FakeRunner()) }), 1);
+  assert.match(cap.text(), /Gradle builds are not supported/);
+  const np = project({ policy: () => '' });
+  const { rmSync } = await import('node:fs');
+  rmSync(path.join(np, 'policy.yaml'));
+  const cap2 = captureIo(np);
+  assert.equal(await main(['wizard', '--repo', np], cap2.io, { prompter: new ScriptedPrompter([]), compose: composeWith(new FakeRunner()) }), 1);
+  assert.match(cap2.text(), /POLICY_MISSING.*sbu init/s);
+});
+
+test('declared current version that contradicts the POM is a validation error', async () => {
+  const root = project();
+  const { mkdirSync, writeFileSync } = await import('node:fs');
+  mkdirSync(path.join(root, '.spring-upgrade'));
+  writeFileSync(path.join(root, '.spring-upgrade/user-inputs.json'), JSON.stringify({ version: 1, declaredCurrentBoot: '3.2' }));
+  const cap = captureIo(root);
+  const code = await main(['wizard', '--repo', root], cap.io, { prompter: new ScriptedPrompter([]), compose: composeWith(new FakeRunner()) });
+  assert.equal(code, 1);
+  assert.match(cap.text(), /declares current Boot 3\.2 but the POM says 3\.3\.2/);
+});
+
+const confPolicy = (j: string) => policyYaml(j, 'confluence: { baseUrl: "https://conf.example.com", cql: "space = UPG" }\n');
+
+test('environment token takes precedence: no secret prompt, preview uses it, nothing is persisted', async () => {
+  const root = project({ policy: confPolicy });
+  const seen: { url: string; headers: Record<string, string> }[] = [];
+  const cap = captureIo(root, { SBU_CONFLUENCE_TOKEN: TOKEN });
+  const p = new ScriptedPrompter([{ text: root }, NO_LOCAL, { select: /3\.5/ }, { confirm: false }]);
+  await main(['wizard'], cap.io, { prompter: p, compose: composeWith(new FakeRunner(), { http: fakeHttp(seen) }) });
+  assert.ok(!p.asked.some((a) => a.kind === 'secret'));
+  assert.match(cap.text(), /1 page\(s\) in scope: Upgrade guide/);
+  assert.equal(seen[0]!.headers.Authorization, `Bearer ${TOKEN}`);
+  assert.ok(!cap.text().includes(TOKEN));
+  assert.equal(existsSync(path.join(root, '.spring-upgrade')), false, 'preview does not write the cache');
+});
+
+test('masked prompt when the token is absent; the secret never reaches output or files', async () => {
+  const root = project({ policy: confPolicy });
+  const seen: { url: string; headers: Record<string, string> }[] = [];
+  const runner = new FakeRunner();
+  const cap = captureIo(root);
+  const p = new ScriptedPrompter([{ text: root }, { select: /Enter a token/ }, { secret: TOKEN }, NO_LOCAL, { select: /3\.5/ }, { confirm: true }, { select: /Stop here/ }]);
+  const code = await main(['wizard'], cap.io, { prompter: p, compose: composeWith(runner, { http: fakeHttp(seen) }) });
+  assert.ok([2, 3].includes(code), cap.text());
+  assert.ok(p.asked.some((a) => a.kind === 'secret'));
+  assert.ok(seen.some((s) => s.headers.Authorization === `Bearer ${TOKEN}`));
+  assert.ok(!cap.text().includes(TOKEN), 'token not printed');
+  for (const f of [...filesUnder(path.join(root, '.spring-upgrade')), path.join(root, 'policy.yaml')]) assert.ok(!readFileSync(f, 'utf8').includes(TOKEN), `token leaked into ${f}`);
+});
+
+test('non-interactive: no prompts, missing env var named, summary only without --yes', async () => {
+  const root = project({ policy: confPolicy });
+  await main(['inputs', '--repo', root, '--local-start', 'no'], captureIo(root).io, { compose: composeWith(new FakeRunner()) });
+  await main(['target', '--repo', root, '3.5'], captureIo(root).io, { compose: composeWith(new FakeRunner()) });
+  const runner = new FakeRunner();
+  const cap = captureIo(root, {}, false);
+  const code = await main(['wizard', '--repo', root], cap.io, { prompter: new ScriptedPrompter([]), compose: composeWith(runner, { http: fakeHttp([]) }) });
+  assert.equal(code, 0, cap.text());
+  assert.match(cap.text(), /token missing: set SBU_CONFLUENCE_TOKEN/);
+  assert.match(cap.text(), /summary only\. Nothing was written/);
+  assert.deepEqual(runner.calls, []);
+});
+
+test('accepted confirmation writes only user-inputs.json fields and runs the real engine', async () => {
+  const root = project();
+  const runner = new FakeRunner();
+  const cap = captureIo(root);
+  const p = new ScriptedPrompter([{ text: root }, { select: /^Yes/ }, { text: '' }, { text: 'http://localhost:18080/actuator/health' }, { select: /3\.5/ }, { confirm: true }, { select: /Stop here/ }]);
+  const code = await main(['wizard'], cap.io, { prompter: p, compose: composeWith(runner) });
+  const ui = JSON.parse(readFileSync(path.join(root, '.spring-upgrade/user-inputs.json'), 'utf8'));
+  assert.equal(ui.targetBoot, '3.5');
+  assert.equal(ui.baseBranch, 'main');
+  assert.deepEqual(ui.localStart, { possible: true, healthUrl: 'http://localhost:18080/actuator/health' });
+  assert.deepEqual(Object.keys(ui).sort(), ['baseBranch', 'decidedBy', 'localStart', 'targetBoot', 'updatedAt', 'version']);
+  assert.ok(runner.mavenGoals.includes('help:effective-pom'), 'engine executed F0 steps through the core boundary');
+  assert.equal(code, 2, 'blocked: inputs conflict or approval pending');
+  assert.match(cap.text(), /\[9\/9\] Report and usage/);
+  assert.match(cap.text(), /result\s+blocked/);
+  assert.ok(existsSync(path.join(root, '.spring-upgrade/upgrade-report.md')));
+});
+
+test('approvals reviewed in the wizard are explicit human decisions recorded with the decider', async () => {
+  const root = project();
+  const cap = captureIo(root, { SBU_DECIDER: 'alice' });
+  const runner = new FakeRunner();
+  // F0.2 with fake Maven has no effective POM -> conflict (blocked without approvals); propose knowledge is offered when sources exist
+  const { mkdirSync, writeFileSync } = await import('node:fs');
+  mkdirSync(path.join(root, 'knowledge'));
+  writeFileSync(path.join(root, 'knowledge/k.md'), '<!-- slot: PRECHECKS -->\n```json\n{"items":[{"id":"a","text":"owner told"}]}\n```\n');
+  const p = new ScriptedPrompter([{ text: root }, NO_LOCAL, { select: /3\.5/ }, { confirm: true }, { select: /Open approval requests for 1 knowledge/ }, { select: /Review 1 pending/ }, { select: /^Approve$/ }, { select: /Stop here/ }]);
+  await main(['wizard'], cap.io, { prompter: p, compose: composeWith(runner) });
+  const approvals = JSON.parse(readFileSync(path.join(root, '.spring-upgrade/approvals.json'), 'utf8')).approvals;
+  const k = approvals.find((a: { kind: string }) => a.kind === 'knowledge');
+  assert.equal(k.status, 'approved');
+  assert.equal(k.decidedBy, 'alice');
+  assert.equal(approvals.filter((a: { status: string }) => a.status === 'approved').length, 1, 'nothing else was approved');
+});
+
+test('cancellation at a prompt exits 130 and writes nothing', async () => {
+  const root = project();
+  const cap = captureIo(root);
+  const code = await main(['wizard'], cap.io, { prompter: new ScriptedPrompter([{ text: root }, { cancel: true }]), compose: composeWith(new FakeRunner()) });
+  assert.equal(code, 130);
+  assert.equal(existsSync(path.join(root, '.spring-upgrade')), false);
+});
+
+test('cancellation during the engine run returns 130', async () => {
+  const root = project();
+  const ac = new AbortController();
+  const runner = new FakeRunner();
+  const orig = runner.run.bind(runner);
+  runner.run = async (c, a, o) => { if (a.includes('help:effective-pom')) ac.abort(); return orig(c, a, o); };
+  const cap = captureIo(root);
+  const p = new ScriptedPrompter([{ text: root }, NO_LOCAL, { select: /3\.5/ }, { confirm: true }]);
+  const code = await main(['wizard'], cap.io, { prompter: p, compose: composeWith(runner), signal: ac.signal });
+  assert.equal(code, 130, cap.text());
+});
+
+test('model choice: llm off shows no model; configured provider offers only allowed models and a no-model option', async () => {
+  const llm = (j: string) => policyYaml(j, 'llm: { mode: suggest, provider: anthropic, allowedModels: ["claude-haiku-*", "claude-sonnet-5-5"], small: "claude-haiku-5-5", pricing: { "claude-haiku-5-5": { inputPerMTok: 1, outputPerMTok: 5 } } }\n');
+  const root = project({ policy: llm });
+  const cap = captureIo(root);
+  const provider = { name: 'fake', complete: async () => ({ text: '{}', inputTokens: 1, outputTokens: 1 }), catalogue: async () => ['claude-haiku-5-5', 'gpt-5', 'claude-sonnet-5-5'] };
+  const p = new ScriptedPrompter([{ text: root }, NO_LOCAL, { select: /3\.5/ }, { select: /Use claude-sonnet-5-5/ }, { confirm: false }]);
+  await main(['wizard'], cap.io, { prompter: p, compose: composeWith(new FakeRunner(), { llmProvider: provider }) });
+  const q = p.asked.find((a) => /Model for bounded slots/.test(a.question))!;
+  assert.ok(!q.choices!.some((c) => c.includes('gpt-5')), 'non-allowed catalogue models are not offered');
+  assert.ok(q.choices!.some((c) => /Continue without a model/.test(c)));
+  assert.match(cap.text(), /model\s+fake: claude-sonnet-5-5/);
+  const root2 = project({ policy: llm });
+  const cap2 = captureIo(root2);
+  const code = await main(['wizard', '--model-small', 'gpt-5'], cap2.io, { prompter: new ScriptedPrompter([{ text: root2 }, NO_LOCAL, { select: /3\.5/ }]), compose: composeWith(new FakeRunner(), { llmProvider: provider }) });
+  assert.equal(code, 1);
+  assert.match(cap2.text(), /not in policy llm\.allowedModels/);
+});

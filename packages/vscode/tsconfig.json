@@ -1,0 +1,6 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": { "rootDir": "src", "outDir": "dist", "types": ["node", "vscode"], "module": "NodeNext", "moduleResolution": "NodeNext" },
+  "include": ["src"],
+  "references": [{ "path": "../core" }, { "path": "../cli" }]
+}

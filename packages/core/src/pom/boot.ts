@@ -1,0 +1,53 @@
+import { ga, type PomFile } from './pom-file.js';
+
+export type BootSourceKind = 'parent' | 'bom' | 'enterprise-parent' | 'property' | 'none';
+export interface BootRef {
+  pom: string;
+  kind: BootSourceKind;
+  /** Statically known Boot version (undefined for enterprise parents: needs effective POM). */
+  version?: string;
+  /** Coordinate holding the version: parent GA, BOM GA, or enterprise parent GA. */
+  coordinate?: string;
+  /** Version as written in the enterprise parent (parent's own version), when kind = enterprise-parent. */
+  parentVersion?: string;
+  property?: string;
+}
+
+export const BOOT_GROUP = 'org.springframework.boot';
+export const BOOT_PARENT = `${BOOT_GROUP}:spring-boot-starter-parent`;
+export const BOOT_BOM = `${BOOT_GROUP}:spring-boot-dependencies`;
+export const CLOUD_BOM = 'org.springframework.cloud:spring-cloud-dependencies';
+
+/**
+ * Classify how a POM obtains Spring Boot. Enterprise parents are recognised only when listed in
+ * policy (`enterprise.parents`); their Boot version is never guessed from the parent coordinate.
+ */
+export function bootRefOf(pom: PomFile, enterpriseParents: readonly string[] = []): BootRef {
+  const parent = pom.parent();
+  if (parent && ga(parent) === BOOT_PARENT) return { pom: pom.path, kind: 'parent', version: pom.resolve(parent.version), coordinate: BOOT_PARENT };
+  const bom = pom.dependencies('dependencyManagement').find((d) => ga(d) === BOOT_BOM && d.scope === 'import');
+  if (bom) {
+    const prop = bom.rawVersion && /^\$\{([^}]+)\}$/.exec(bom.rawVersion)?.[1];
+    return { pom: pom.path, kind: 'bom', version: bom.version, coordinate: BOOT_BOM, property: prop || undefined };
+  }
+  if (parent && enterpriseParents.includes(ga(parent))) return { pom: pom.path, kind: 'enterprise-parent', coordinate: ga(parent), parentVersion: parent.version };
+  const prop = pom.properties()['spring-boot.version'];
+  if (prop) return { pom: pom.path, kind: 'property', version: prop, property: 'spring-boot.version' };
+  return { pom: pom.path, kind: 'none' };
+}
+
+export function cloudVersionOf(pom: PomFile): string | undefined {
+  const d = pom.dependencies('dependencyManagement').find((x) => ga(x) === CLOUD_BOM);
+  return d?.version ?? pom.properties()['spring-cloud.version'];
+}
+
+/** Java release from compiler properties/plugin configuration. */
+export function javaReleaseOf(pom: PomFile): string | undefined {
+  const p = pom.properties();
+  const direct = p['maven.compiler.release'] ?? p['java.version'] ?? p['maven.compiler.target'] ?? p['maven.compiler.source'];
+  if (direct) return pom.resolve(direct);
+  const compiler = pom.plugins().find((x) => x.artifactId === 'maven-compiler-plugin');
+  const cfg = compiler?.el.children.find((c) => c.name === 'configuration');
+  const rel = cfg?.children.find((c) => c.name === 'release' || c.name === 'target' || c.name === 'source');
+  return rel ? pom.resolve(rel.text) : undefined;
+}

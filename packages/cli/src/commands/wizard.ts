@@ -1,0 +1,447 @@
+import { existsSync, statSync } from 'node:fs';
+import * as path from 'node:path';
+import {
+  artifactoryConfig, ARTIFACTORY_ENV, buildReport, cacheManifest, CancelledError, collectRepoFiles, confluenceConfig, CONFLUENCE_ENV, deriveJumps,
+  EXIT_CODES, GATE_CONTRACT_VERSION, ga, isPlaceholder, javaReleaseOf, loadPolicyFile, locatePolicy, ModelSelection, neededPolicyPaths, NodeFileSystem,
+  parseJavaRelease, PATHS, previewConfluence, readUserInputs, SbuError, SLOT_IDS, unresolvedPaths, validateUserInputs, writeReport,
+  type Approval, type Composed, type Credentials, type KnowledgeView, type LoadedPolicy, type LocalStart, type ProjectFacts, type RunResult,
+  type TargetOption, type UpgradeReport, type UserInputs, type UserInputsPatch,
+} from '@spring-upgrade/core';
+import { describeModels, type ComposeOptions } from '@spring-upgrade/core/node';
+import { table } from '../io.js';
+import { NonInteractivePrompter, TerminalPrompter, type Choice, type Prompter } from '../prompt.js';
+import type { CliContext } from '../runtime.js';
+import { prepareKnowledge } from './knowledge.js';
+import { executeRun, printBlockers } from './run.js';
+import { decide } from './info.js';
+import { inspectProject, loadTargets } from './setup.js';
+
+/**
+ * `sbu wizard`: a numbered-choice orchestration layer over the existing core.
+ * It never manufactures policy values, approves on the user's behalf, skips phases or infers gate results.
+ * Nothing durable is written before the final confirmation.
+ */
+export async function cmdWizard(ctx: CliContext): Promise<number> {
+  const interactive = ctx.io.interactive;
+  const p: Prompter = ctx.deps.prompter ?? (interactive ? new TerminalPrompter(process.stdin, process.stdout, ctx.signal) : new NonInteractivePrompter());
+  try {
+    return await new Wizard(ctx, p, interactive).run();
+  } catch (e) {
+    if (e instanceof CancelledError) { ctx.io.err('\nwizard cancelled'); return 130; }
+    throw e;
+  } finally {
+    p.close();
+  }
+}
+
+type ModelChoice = { kind: 'configured' } | { kind: 'model'; small: string; default: string } | { kind: 'none'; reason: string };
+
+interface Plan {
+  root: string;
+  policy: LoadedPolicy;
+  confluence: { override?: { baseUrl?: string; cql?: string }; credentials?: Credentials | null; status: string };
+  artifactory: { override?: { baseUrl?: string; repository?: string }; credentials?: Credentials | null; status: string };
+  patch: UserInputsPatch;
+  target?: TargetOption;
+  model: ModelChoice;
+  modelLabel: string;
+  knowledge: string;
+}
+
+class Wizard {
+  constructor(private readonly ctx: CliContext, private readonly p: Prompter, private readonly interactive: boolean) {}
+
+  private say(t = ''): void { this.ctx.print(t); }
+  private head(n: number, t: string): void { this.say(`\n[${n}/9] ${t}`); }
+
+  async run(): Promise<number> {
+    this.say('Spring Boot upgrade wizard — guided front-end for the sbu engine. Ctrl+C cancels; nothing is written before your final confirmation.');
+    if (GATE_CONTRACT_VERSION < 2) throw new SbuError('STATE', 'core gate contract is older than v2 (known G1.2/G2.2/G3.1/G4.1/G6.1 discrepancies); the wizard refuses to run');
+    const plan = { confluence: { status: '' }, artifactory: { status: '' }, patch: {}, model: { kind: 'none', reason: '' }, modelLabel: '', knowledge: '' } as unknown as Plan;
+
+    // 1. project
+    this.head(1, 'Maven project');
+    plan.root = await this.projectPath();
+    const fs = new NodeFileSystem(plan.root);
+    const repo = await collectRepoFiles(fs);
+    this.say(`  ${plan.root}: ${repo.poms.length} POM(s), ${repo.modules.length} module(s)${repo.wrapper ? ', Maven wrapper' : ''}`);
+
+    // 2. policy
+    this.head(2, 'Approved policy');
+    plan.policy = loadPolicyFile(locatePolicy(plan.root, this.ctx.opts.policy as string | undefined));
+    this.say(`  ${path.relative(plan.root, plan.policy.path) || plan.policy.path} (sha256 ${plan.policy.hash.slice(0, 12)}), llm.mode ${plan.policy.policy.llm?.mode}`);
+    if (plan.policy.placeholders.length) this.say(`  note: ${plan.policy.placeholders.length} placeholder value(s); only those the plan needs must be filled (checked after target selection)`);
+
+    // 3. services
+    this.head(3, 'Read-only services (credentials stay in memory for this process only)');
+    await this.services(plan);
+    let c = await this.compose(plan);
+
+    // 4. inspect + inputs
+    this.head(4, 'Project inspection and required inputs');
+    const ui = await readUserInputs(c.fs);
+    const inspected = await inspectProject(c);
+    const rootJava = parseJavaRelease(javaReleaseOf(repo.poms[0]!));
+    const branch = await c.git.currentBranch();
+    this.say(table([
+      ['Boot', `${inspected.current.version ?? 'unresolved'} (${inspected.current.source})`],
+      ['Boot source', inspected.current.refs.map((r) => `${r.pom}:${r.kind}`).join(', ') || '-'],
+      ['Java (static)', rootJava ? String(rootJava) : 'unresolved'],
+      ['Spring Cloud', inspected.usesCloud ? 'used' : 'not used'],
+      ['Git branch', branch ?? 'detached HEAD'],
+    ].map((r) => ['  ' + r[0], r[1]])));
+    if (inspected.current.reason) this.say(`  ${inspected.current.reason}`);
+    if (ui.declaredCurrentBoot && inspected.current.version && !inspected.current.version.startsWith(ui.declaredCurrentBoot)) {
+      throw new SbuError('INPUT_INVALID', `user-inputs.json declares current Boot ${ui.declaredCurrentBoot} but the POM says ${inspected.current.version}; the wizard does not change the source project — fix the declaration with sbu inputs --declared-current`);
+    }
+    if (!inspected.current.version && !ui.declaredCurrentBoot) {
+      if (inspected.current.source === 'mixed') throw new SbuError('INPUT_INVALID', `reactor modules declare different Boot versions (${inspected.current.reason}); align them first`);
+      const v = await this.ask('Current Spring Boot version (verified against the effective POM in F0.2)', { validate: (x) => /^\d+\.\d+(\.\d+)?$/.test(x) ? undefined : 'use x.y or x.y.z' });
+      plan.patch.declaredCurrentBoot = v;
+    }
+    await this.requiredInputs(plan, ui, branch, repo.modules);
+
+    // 5. preview guidance and versions
+    this.head(5, 'Guidance and version preview (read-only)');
+    await this.previewConfluence(plan, c);
+    const merged: UserInputs = { ...ui, ...plan.patch, version: 1 };
+    const t = await loadTargets(c, { refresh: !!c.catalog.configured, save: false, signal: this.ctx.signal, declaredCurrent: merged.declaredCurrentBoot });
+    for (const w of t.warnings) this.say(`  ! ${w}`);
+    this.say(`  Artifactory: ${t.catalog.configured ? `${c.artifactory!.baseUrl}/${c.artifactory!.repository}` : 'not configured — availability unknown'}`);
+    plan.target = await this.chooseTarget(t.options, merged.targetBoot);
+    plan.patch.targetBoot = plan.target.minor;
+    this.say(table(plan.target.jumps.map((j) => ['  ' + j.id, j.key, j.pin ?? '-', `Java ${j.java ?? '?'}`, j.cloud ? `Cloud ${j.cloud}` : '', j.recipe ?? '-']), ['  jump', 'path', 'exact pin', 'java', 'cloud', 'recipe']));
+    this.checkPolicyNeeds(plan, inspected, rootJava, repo);
+
+    // 6. model
+    this.head(6, 'Model (optional)');
+    await this.chooseModel(plan, c);
+    c = await this.compose(plan);
+
+    // 7. summary + confirmation
+    this.head(7, 'Final summary');
+    plan.knowledge = this.knowledgeStatus(c.knowledge, plan);
+    const finalInputs: UserInputs = { ...ui, ...plan.patch, version: 1 };
+    const issues = validateUserInputs(plan.policy.policy, finalInputs);
+    if (issues.length) throw new SbuError('INPUT_INVALID', `inputs invalid:\n  - ${issues.join('\n  - ')}`);
+    this.summary(plan, inspected.current.version ?? plan.patch.declaredCurrentBoot ?? '?', finalInputs);
+    const go = this.interactive ? await this.p.confirm('Write these inputs, sync knowledge and start the upgrade workflow?', { default: false }) : !!this.ctx.opts.yes;
+    if (!go) {
+      this.say(this.interactive ? '\nNot confirmed. Nothing was written: project inputs, knowledge cache and project files are unchanged.' : '\nNon-interactive session without --yes: summary only. Nothing was written.');
+      return 0;
+    }
+
+    // 8. run
+    this.head(8, 'Running the upgrade workflow');
+    const { writeUserInputs } = await import('@spring-upgrade/core');
+    await writeUserInputs(c.fs, plan.policy.policy, { ...plan.patch, decidedBy: this.ctx.decider() });
+    await t.catalog.save();
+    if (c.confluence) await prepareKnowledge(this.ctx, c, 'auto');
+    const result = await this.runLoop(plan);
+
+    // 9. report
+    this.head(9, 'Report and usage');
+    c = await this.compose(plan);
+    const report = await buildReport({ fs: c.fs, evidence: c.evidence, approvals: c.approvals, policy: c.policy, runbook: c.runbook, now: c.now });
+    try { await writeReport(c.fs, report); } catch (e) { this.say(`  ! report not written: ${(e as Error).message}`); }
+    this.finalSummary(report, c);
+    return EXIT_CODES[result.outcome];
+  }
+
+  private async ask(q: string, opts: { default?: string; validate?: (v: string) => string | undefined } = {}): Promise<string> {
+    if (!this.interactive) throw new SbuError('INPUT_INVALID', `missing input "${q}" and no TTY to ask; set it with sbu inputs/sbu target and rerun`);
+    return this.p.text(q, opts);
+  }
+
+  private async projectPath(): Promise<string> {
+    const given = this.ctx.opts.repo as string | undefined;
+    const validate = (v: string) => {
+      const abs = path.resolve(this.ctx.io.cwd, v);
+      if (!existsSync(abs) || !statSync(abs).isDirectory()) return `${abs} is not a directory`;
+      if (!existsSync(path.join(abs, 'pom.xml'))) return existsSync(path.join(abs, 'build.gradle')) || existsSync(path.join(abs, 'build.gradle.kts')) ? 'Gradle builds are not supported; choose a Maven project' : 'no pom.xml in this directory';
+      return undefined;
+    };
+    const v = given ?? (this.interactive ? await this.p.text('Maven project directory', { default: this.ctx.io.cwd, validate }) : this.ctx.io.cwd);
+    const problem = validate(v);
+    if (problem) throw new SbuError(/Gradle/.test(problem) ? 'UNSUPPORTED' : 'NOT_FOUND', problem);
+    return path.resolve(this.ctx.io.cwd, v);
+  }
+
+  private async services(plan: Plan): Promise<void> {
+    const pol = plan.policy.policy;
+    const env = this.ctx.io.env;
+    // Confluence scope
+    let cbase = pol.confluence?.baseUrl;
+    let cql = pol.confluence?.cql;
+    if ((!cbase || isPlaceholder(cbase) || !cql || isPlaceholder(cql)) && (this.ctx.opts['confluence-url'] || this.ctx.opts['confluence-cql'])) {
+      plan.confluence.override = { baseUrl: this.ctx.opts['confluence-url'] as string, cql: this.ctx.opts['confluence-cql'] as string };
+      cbase = plan.confluence.override.baseUrl; cql = plan.confluence.override.cql;
+    } else if (pol.confluence && (!cbase || isPlaceholder(cbase) || !cql || isPlaceholder(cql)) && this.interactive && await this.p.confirm('Policy declares Confluence but its scope is incomplete. Provide it for this session only?', { default: false })) {
+      cbase = await this.p.text('Confluence base URL', { validate: urlProblem });
+      cql = await this.p.text('Confluence CQL scope', { validate: (v) => (v ? undefined : 'CQL is required') });
+      plan.confluence.override = { baseUrl: cbase, cql };
+    }
+    if (cbase && cql && !isPlaceholder(cbase)) {
+      this.say(`  Confluence: ${cbase} · CQL: ${cql}`);
+      if (env[CONFLUENCE_ENV.token]) { plan.confluence.status = `token from ${CONFLUENCE_ENV.token}`; plan.confluence.credentials = undefined; }
+      else if (this.interactive) {
+        const how = await this.p.select('  Confluence token is not in the environment:', [
+          { label: 'Enter a token now (masked, kept in memory only)', value: 'prompt' as const },
+          { label: 'Continue without Confluence (cached knowledge only)', value: 'skip' as const },
+        ], { default: 1 });
+        if (how === 'prompt') { const tok = await this.p.secret('  Confluence token'); plan.confluence.credentials = tok ? { token: tok, username: env[CONFLUENCE_ENV.username] } : null; plan.confluence.status = tok ? 'token entered for this session' : 'disabled'; }
+        else { plan.confluence.credentials = null; plan.confluence.status = 'disabled for this session'; }
+      } else { plan.confluence.status = `token missing: set ${CONFLUENCE_ENV.token}`; this.say(`  ! ${plan.confluence.status} (non-interactive: no prompt)`); }
+    } else plan.confluence.status = 'not configured';
+    // Artifactory
+    let abase = pol.artifactory?.baseUrl;
+    let repo = pol.artifactory?.repository;
+    if (pol.artifactory && (!abase || isPlaceholder(abase) || !repo || isPlaceholder(repo)) && this.interactive && await this.p.confirm('Policy declares Artifactory but its repository is incomplete. Provide it for this session only?', { default: false })) {
+      abase = await this.p.text('Artifactory base URL (…/artifactory)', { validate: urlProblem });
+      repo = await this.p.text('Repository key', { validate: (v) => (/^[\w.-]+$/.test(v) ? undefined : 'invalid repository key') });
+      plan.artifactory.override = { baseUrl: abase, repository: repo };
+    }
+    if (abase && repo && !isPlaceholder(abase)) {
+      this.say(`  Artifactory: ${abase} · repository ${repo}`);
+      const preview = artifactoryConfig(pol, env, plan.artifactory.override, undefined, await readSettingsXml());
+      if (preview?.credentials) { plan.artifactory.status = `credentials from ${preview.credentialSource}`; }
+      else if (this.interactive) {
+        const how = await this.p.select('  Artifactory credentials are not available:', [
+          { label: 'Enter a token now (masked, kept in memory only)', value: 'prompt' as const },
+          { label: 'Try anonymous read access', value: 'anon' as const },
+          { label: 'Continue without Artifactory (availability unknown)', value: 'skip' as const },
+        ], { default: 1 });
+        if (how === 'prompt') { const tok = await this.p.secret('  Artifactory token'); plan.artifactory.credentials = tok ? { token: tok, username: env[ARTIFACTORY_ENV.username] } : undefined; plan.artifactory.status = 'token entered for this session'; }
+        else if (how === 'skip') { plan.artifactory.credentials = null; plan.artifactory.status = 'disabled for this session'; }
+        else plan.artifactory.status = 'anonymous';
+      } else { plan.artifactory.status = `no credentials (${ARTIFACTORY_ENV.token} not set; anonymous read)`; this.say(`  ! ${plan.artifactory.status}`); }
+    } else plan.artifactory.status = 'not configured';
+    void confluenceConfig;
+  }
+
+  private composeOptions(plan: Plan): Partial<ComposeOptions> {
+    const m = plan.model;
+    return {
+      repoRoot: plan.root, cwd: this.ctx.io.cwd,
+      confluence: plan.confluence.override, confluenceCredentials: plan.confluence.credentials,
+      artifactory: plan.artifactory.override, artifactoryCredentials: plan.artifactory.credentials,
+      ...(m.kind === 'model' ? { modelSmall: m.small, modelDefault: m.default } : {}),
+      llmDisabled: m.kind === 'none' && m.reason === 'user',
+    };
+  }
+
+  private compose(plan: Plan): Promise<Composed> { return this.ctx.core(this.composeOptions(plan)); }
+
+  private async requiredInputs(plan: Plan, ui: UserInputs, branch: string | undefined, modules: string[]): Promise<void> {
+    const pol = plan.policy.policy;
+    // IN-01 base branch
+    if (ui.baseBranch && branch && ui.baseBranch !== branch) {
+      this.say(`  conflict: user-inputs.json base branch is ${ui.baseBranch}, but ${branch} is checked out`);
+      const pick = this.interactive ? await this.p.select('  Which base branch should the upgrade start from?', [
+        { label: `${branch} (currently checked out)`, value: branch },
+        { label: `${ui.baseBranch} (recorded; you must check it out yourself before running)`, value: ui.baseBranch },
+      ]) : ui.baseBranch;
+      if (pick !== ui.baseBranch) plan.patch.baseBranch = pick;
+    } else if (!ui.baseBranch) {
+      if (branch) plan.patch.baseBranch = branch;
+      else plan.patch.baseBranch = await this.ask('Base branch (HEAD is detached)', { validate: (v) => (/^[\w./-]+$/.test(v) ? undefined : 'invalid branch name') });
+    }
+    // IN-09 change request
+    if (pol.changeRequest?.required && !ui.changeRequest) {
+      const re = pol.changeRequest.pattern ? new RegExp(pol.changeRequest.pattern) : undefined;
+      plan.patch.changeRequest = await this.ask(`Change request id${re ? ` (pattern ${pol.changeRequest.pattern})` : ''}`, { validate: (v) => (!v ? 'required by policy' : re && !re.test(v) ? `must match ${pol.changeRequest!.pattern}` : undefined) });
+    }
+    // IN-11 local startup
+    if (!ui.localStart) {
+      if (!this.interactive) throw new SbuError('INPUT_INVALID', 'IN-11 local startup is not declared; run sbu inputs --local-start yes|no (non-interactive session)');
+      const possible = await this.p.select('Can the application be started locally for health checks (IN-11)?', [
+        { label: 'Yes — start it with spring-boot:run and wait for health UP', value: true },
+        { label: 'No — I will provide manual startup evidence', value: false },
+      ]);
+      const ls: LocalStart = { possible };
+      if (possible) {
+        const runnable = modules.filter(Boolean);
+        if (runnable.length) ls.module = await this.p.select('Module to start', [{ label: '(root project)', value: undefined as string | undefined }, ...runnable.map((m) => ({ label: m, value: m as string | undefined }))]);
+        ls.profile = (await this.p.text('Spring profile for local startup (empty for none)', { default: '' })) || undefined;
+        ls.healthUrl = await this.p.text('Health URL', { default: pol.build?.startup?.healthUrl ?? 'http://localhost:8080/actuator/health', validate: urlProblem });
+      }
+      plan.patch.localStart = ls;
+    }
+    const issues = validateUserInputs(pol, { ...ui, ...plan.patch, version: 1 });
+    if (issues.length) throw new SbuError('INPUT_INVALID', issues.join('; '));
+  }
+
+  private async previewConfluence(plan: Plan, c: Composed): Promise<void> {
+    const manifest = await cacheManifest(c.fs);
+    const cache = manifest ? `cache ${manifest.pages.length} page(s) from ${manifest.syncedAt}` : 'no cache';
+    if (!c.confluence) { plan.knowledge = `Confluence not configured; ${cache}`; this.say(`  Confluence: not configured (${cache})`); return; }
+    if (!c.confluence.credentials) { this.say(`  Confluence: no token (${cache}); synchronisation would report needs-token`); plan.confluence.status += `; ${cache}`; return; }
+    try {
+      const pages = await previewConfluence(c.http, c.confluence, this.ctx.signal);
+      this.say(`  Confluence: ${pages.length} page(s) in scope${pages.length ? `: ${pages.slice(0, 5).map((x) => x.title).join(', ')}${pages.length > 5 ? ', …' : ''}` : ''} (${cache})`);
+      plan.confluence.status += `; ${pages.length} page(s) in scope`;
+    } catch (e) {
+      this.say(`  Confluence preview failed: ${(e as Error).message} (${cache})`);
+      plan.confluence.status += '; preview failed';
+    }
+    this.say('  Fetched pages are knowledge sources only: they need proposal, human approval and a lock before the plan can use them.');
+  }
+
+  private async chooseTarget(options: TargetOption[], recorded?: string): Promise<TargetOption> {
+    if (!options.length) throw new SbuError('TARGET_INVALID', 'no policy stop above the current version');
+    this.say(table(options.map((o) => ['  ' + o.minor + (o.recommended ? ' *' : ''), o.pin ?? '-', o.jumps.map((j) => j.to).join('→'), o.java ?? '-', o.cloudTrain ?? '', o.availability, o.selectable ? 'yes' : `no: ${o.reason}`]), ['  target', 'exact pin', 'required path', 'java', 'cloud', 'artifact', 'selectable']));
+    const selectable = options.filter((o) => o.selectable);
+    if (!selectable.length) throw new SbuError('TARGET_INVALID', 'no selectable target: complete the approved policy values listed above (the wizard never fills pins or recipes)');
+    const recIdx = options.findIndex((o) => (recorded ? o.minor === recorded && o.selectable : o.recommended));
+    if (!this.interactive) {
+      const o = options.find((x) => x.minor === recorded);
+      if (!o) throw new SbuError('INPUT_INVALID', 'IN-05 target not recorded; run sbu target <minor> (non-interactive session)');
+      if (!o.selectable) throw new SbuError('TARGET_INVALID', `${o.minor} is not selectable: ${o.reason}`);
+      return o;
+    }
+    const choices: Choice<TargetOption>[] = options.map((o) => ({ label: `Spring Boot ${o.minor} → ${o.pin ?? '?'}`, hint: `${o.jumps.length} jump(s): ${o.jumps.map((j) => j.key).join(', ')}${o.recommended ? ' (recommended)' : ''}`, value: o, disabled: o.selectable ? undefined : o.reason }));
+    const picked = await this.p.select('Target Spring Boot version (policy targets only; intermediate stops are never skipped):', choices, { default: recIdx >= 0 ? recIdx : undefined });
+    if (recorded && recorded !== picked.minor) this.say(`  note: replaces the previously recorded target ${recorded} (your explicit choice)`);
+    return picked;
+  }
+
+  private checkPolicyNeeds(plan: Plan, inspected: Awaited<ReturnType<typeof inspectProject>>, java: number | undefined, repo: Awaited<ReturnType<typeof collectRepoFiles>>): void {
+    const current = inspected.current.version ?? plan.patch.declaredCurrentBoot;
+    if (!current || !plan.target) return;
+    const facts: ProjectFacts = {
+      usesCloud: inspected.usesCloud, configServer: false, configClient: false, sleuth: false, springfox: false,
+      enterpriseParent: inspected.current.refs.some((r) => r.kind === 'enterprise-parent'), localStart: !!plan.patch.localStart?.possible,
+      llmMode: plan.policy.policy.llm?.mode ?? 'off', llmAvailable: false, technologies: [],
+      dependencies: [...new Set(repo.poms.flatMap((p) => p.allDependencies().map(ga)))], jdkMentions: [], findings: {},
+    };
+    const pctx = { policy: plan.policy, inputs: { java: { current: java } } as never, knowledge: { get: () => undefined, bound: () => false, stale: () => [], hash: '' } as unknown as KnowledgeView, facts };
+    const { jumps, problems } = deriveJumps(pctx, current, plan.target.minor);
+    const missing = unresolvedPaths(pctx, neededPolicyPaths(pctx, jumps));
+    const all = [...problems, ...missing.map((m) => `policy ${m} is missing or a placeholder`)];
+    if (all.length) throw new SbuError('POLICY_INVALID', `the approved policy cannot support ${current} → ${plan.target.minor} yet:\n  - ${all.join('\n  - ')}\nFill these with approved values in ${plan.policy.path}; the wizard never invents pins, recipes or JDK paths.`);
+    this.say(`  policy covers every value this path needs (${neededPolicyPaths(pctx, jumps).length} checked)`);
+  }
+
+  private async chooseModel(plan: Plan, c: Composed): Promise<void> {
+    const mode = plan.policy.policy.llm?.mode ?? 'off';
+    if (mode === 'off') { plan.model = { kind: 'none', reason: 'policy' }; plan.modelLabel = 'none (llm.mode: off in policy)'; this.say(`  ${plan.modelLabel}`); return; }
+    const d = await describeModels(c);
+    const allowed = plan.policy.policy.llm?.allowedModels ?? [];
+    if (!c.provider) { plan.model = { kind: 'none', reason: 'provider' }; plan.modelLabel = `none (provider ${d.provider} not available: ${c.warnings.find((w) => /LLM/.test(w)) ?? 'not configured'})`; this.say(`  ${plan.modelLabel}`); return; }
+    const literal = [...new Set([...(d.catalogue ?? []), ...allowed.filter((a) => !/[*?]/.test(a))])].filter((m) => ModelSelection.isAllowed(m, allowed));
+    const choices: Choice<ModelChoice>[] = [];
+    if (d.small || d.default) choices.push({ label: `Configured tiers: small ${d.small ?? '-'}, default ${d.default ?? '-'}`, value: { kind: 'configured' } });
+    for (const m of literal) choices.push({ label: `Use ${m} for both tiers`, value: { kind: 'model', small: m, default: m } });
+    choices.push({ label: 'Continue without a model (model slots skipped; manual work instead)', value: { kind: 'none', reason: 'user' } });
+    this.say(`  llm.mode ${mode}${d.replayOnly ? ' (replay only)' : ''}; budgets and slot rules from policy still apply`);
+    plan.model = this.interactive ? await this.p.select('Model for bounded slots:', choices, { default: 0 }) : choices[0]!.value;
+    if (plan.model.kind === 'model') new ModelSelection(plan.model.small, plan.model.default, allowed);
+    plan.modelLabel = plan.model.kind === 'configured' ? `${d.provider}: small ${d.small ?? '-'}, default ${d.default ?? '-'}` : plan.model.kind === 'model' ? `${d.provider}: ${plan.model.small}` : 'none (skipped by you for this session)';
+  }
+
+  private knowledgeStatus(k: KnowledgeView, plan: Plan): string {
+    const bound = SLOT_IDS.filter((s) => k.bound(s));
+    return `Confluence: ${plan.confluence.status || "not configured"}; locked slots: ${bound.join(', ') || 'none'}${k.stale().length ? `; STALE: ${k.stale().join(', ')}` : ''}`;
+  }
+
+  private summary(plan: Plan, current: string, inputs: UserInputs): void {
+    const t = plan.target!;
+    const java = t.jumps.length ? `${t.jumps[0]!.java ?? '?'} → ${t.jumps[t.jumps.length - 1]!.java ?? '?'}` : '-';
+    this.say(table([
+      ['project', plan.root],
+      ['policy', `${path.relative(plan.root, plan.policy.path) || plan.policy.path} (${plan.policy.hash.slice(0, 12)})`],
+      ['Spring Boot', `${current} → ${t.minor} (exact pin ${t.pin})`],
+      ['policy jumps', t.jumps.map((j) => `${j.id} ${j.key}→${j.pin}`).join(', ')],
+      ['Java (required)', java],
+      ['Spring Cloud', t.cloudTrain ?? 'not used / no train'],
+      ['base branch', inputs.baseBranch ?? '?'],
+      ['change request', inputs.changeRequest ?? '-'],
+      ['local startup', inputs.localStart ? (inputs.localStart.possible ? `yes${inputs.localStart.module ? ` module ${inputs.localStart.module}` : ''}${inputs.localStart.profile ? ` profile ${inputs.localStart.profile}` : ''} ${inputs.localStart.healthUrl ?? ''}` : 'no (manual evidence)') : '?'],
+      ['knowledge', plan.knowledge],
+      ['artifact availability', `${t.availability} (${plan.artifactory.status})`],
+      ['model', plan.modelLabel],
+      ['gate contract', `v${GATE_CONTRACT_VERSION} (strict verify/patch/D1–D6)`],
+      ['approvals', 'human approvals remain required: inputs, plan, patches, evidence, review'],
+    ].map((r) => ['  ' + r[0], r[1]])));
+    this.say('  On confirmation: user-inputs.json is written, the Confluence cache may be refreshed, and the engine starts on a new work branch after F0.');
+  }
+
+  /** Run the engine; on a blocker, offer to review pending approvals one by one (explicit human decisions). */
+  private async runLoop(plan: Plan): Promise<RunResult> {
+    let result: RunResult | undefined;
+    for (let round = 0; round < 50; round++) {
+      const c = await this.compose(plan);
+      result = await executeRun(this.ctx, c, { kind: 'end' }, { sync: false });
+      this.say(`\n${result.outcome.toUpperCase()}: ${result.message}`);
+      if (result.outcome !== 'blocked' || !this.interactive) { printBlockers(this.ctx, result); break; }
+      await c.approvals.reload();
+      const pending = c.approvals.list({ status: 'pending' });
+      const unproposed = (await c.knowledgeSession.status()).filter((s) => s.state === 'unproposed');
+      const approvedUnlocked = (await c.knowledgeSession.status()).filter((s) => s.state === 'approved' && !c.knowledge.bindings(s.slot).some((b) => b.itemId === s.id));
+      const choices: Choice<string>[] = [];
+      if (pending.length) choices.push({ label: `Review ${pending.length} pending approval(s) now (each needs your explicit decision)`, value: 'review' });
+      if (unproposed.length) choices.push({ label: `Open approval requests for ${unproposed.length} knowledge item(s) (sbu knowledge propose)`, value: 'propose' });
+      if (approvedUnlocked.length) choices.push({ label: `Lock ${approvedUnlocked.length} approved knowledge item(s) (sbu knowledge lock)${c.fs.exists(PATHS.planLock) ? ' — WARNING: makes the locked plan stale' : ''}`, value: 'lock' });
+      choices.push({ label: 'I fixed something outside the wizard — run again', value: 'rerun' });
+      choices.push({ label: 'Stop here (resume later with sbu run or sbu wizard)', value: 'stop' });
+      printBlockers(this.ctx, result);
+      const action = await this.p.select('\nWhat next?', choices, { default: choices.length - 1 });
+      if (action === 'stop') break;
+      if (action === 'propose') { const ids = await c.knowledgeSession.propose(); this.say(`  ${ids.length} approval request(s) opened`); continue; }
+      if (action === 'lock') { const lock = await c.knowledgeSession.lock(); this.say(`  locked ${lock.bindings.length} binding(s)`); continue; }
+      if (action === 'review') { const decided = await this.reviewApprovals(c, pending); if (!decided) continue; }
+    }
+    return result!;
+  }
+
+  private async reviewApprovals(c: Composed, pending: Approval[]): Promise<number> {
+    let decided = 0;
+    for (const a of pending) {
+      this.say(`\n  ${a.id} [${a.kind}] ${a.ref}\n  ${a.title}`);
+      if (a.details) this.say(a.details.split('\n').slice(0, 25).map((l) => `    ${l}`).join('\n') + (a.details.split('\n').length > 25 ? '\n    … (full text: sbu approvals --json)' : ''));
+      const d = await this.p.select('  Your decision:', [
+        { label: 'Approve', value: 'approved' as const },
+        { label: 'Reject (with a note)', value: 'rejected' as const },
+        { label: 'Skip for now', value: 'skip' as const },
+      ], { default: 2 });
+      if (d === 'skip') continue;
+      const data: Record<string, string> = {};
+      if (d === 'approved') for (const f of a.required ?? []) data[f.name] = await this.p.text(`  ${f.name} — ${f.description}`, { validate: (v) => (!v ? 'required' : f.pattern && !new RegExp(f.pattern).test(v) ? `must match ${f.pattern}` : undefined) });
+      const note = d === 'rejected' ? await this.p.text('  Rejection note', { validate: (v) => (v ? undefined : 'a note is required') }) : undefined;
+      await decide(c, a, d, this.ctx.decider(), note, data);
+      decided++;
+      this.say(`  recorded: ${d} by ${this.ctx.decider()}`);
+    }
+    return decided;
+  }
+
+  private finalSummary(r: UpgradeReport, _c: Composed): void {
+    const done = r.phases.filter((p) => p.status === 'Passed' || p.status === 'NotApplicable').length;
+    const t = (x?: Record<string, number>) => (x ? `${x.total} tests, ${x.failures} failures, ${x.errors} errors` : 'n/a');
+    this.say(table([
+      ['result', r.result],
+      ['upgrade', `${r.source?.version ?? '?'} → ${r.target?.pin ?? r.target?.minor ?? '?'}`],
+      ['phases complete', `${done}/${r.phases.length}`],
+      ['open actions', `${r.developerActions.length} (${r.developerActions.filter((a) => a.blocking).length} blocking)`],
+      ['approvals', `${r.approvals.approved} approved, ${r.approvals.pending} pending, ${r.approvals.rejected} rejected`],
+      ['baseline tests', t(r.validation.baselineTests)],
+      ['latest tests', t(r.validation.latestTests)],
+      ['failed gates', r.validation.failedGates.join(', ') || 'none'],
+      ['model usage', `${r.models.calls} call(s), ${r.models.inputTokens} in / ${r.models.outputTokens} out tokens`],
+      ['estimated cost', r.models.cost !== undefined ? `$${r.models.cost.toFixed(4)}` : r.models.calls ? `unavailable (no pricing for ${r.models.unpricedModels.join(', ')})` : '-'],
+    ].map((x) => ['  ' + x[0], x[1]])));
+    for (const a of r.developerActions.filter((x) => x.blocking).slice(0, 10)) this.say(`  ⛔ ${a.title}: ${a.instruction}`);
+    this.say(`\n  Report: ${PATHS.reportMd} · actions: ${PATHS.actions} · PR draft: ${PATHS.pr}`);
+    this.say('  Push, PR creation, CI and deployment remain your decisions.');
+  }
+}
+
+function urlProblem(v: string): string | undefined {
+  try { const u = new URL(v); return u.protocol === 'https:' || u.hostname === 'localhost' || u.hostname === '127.0.0.1' ? undefined : 'https is required'; } catch { return 'not a valid URL'; }
+}
+
+async function readSettingsXml(): Promise<string | undefined> {
+  const { homedir } = await import('node:os');
+  const { readFile } = await import('node:fs/promises');
+  try { return await readFile(path.join(homedir(), '.m2', 'settings.xml'), 'utf8'); } catch { return undefined; }
+}
