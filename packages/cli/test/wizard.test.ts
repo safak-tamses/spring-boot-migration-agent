@@ -245,10 +245,19 @@ test('missing policy values are looked up in Artifactory and written only after 
     'org/springframework/boot/spring-boot-dependencies': ['3.4.13', '3.5.0-RC1', '3.5.15', '3.5.16'],
     'org/openrewrite/maven/rewrite-maven-plugin': ['6.45.0', '6.46.1', '6.47.0-SNAPSHOT'],
     'org/openrewrite/recipe/rewrite-spring': ['6.36.0', '6.37.1'],
-    'com/corp/pom/root-pom-spring-boot': ['3.3.2-SNAPSHOT', '3.4.13', '3.5.16'],
+    'com/corp/pom/root-pom-spring-boot': ['3.3.2-SNAPSHOT', '3.4.13', '3.5.16', '3.5.800'],
     'com/corp/tools/micro-tools': ['3.3.2-LIV-7', '3.4.13-LIV-2', '3.5.16-LIV-1', '3.5.16-LIV-3'],
   };
+  // corporate parents: numbering does not follow Boot (3.5.800-SNAPSHOT brings 3.5.8); the POM decides
+  const parentPom = (boot: string, tools?: string) => `<project><parent><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-parent</artifactId><version>${boot}</version></parent>${tools ? `<properties><micro-tools.version>${tools}</micro-tools.version></properties>` : ''}</project>`;
+  const poms: Record<string, string> = {
+    '3.4.13/root-pom-spring-boot-3.4.13.pom': parentPom('3.4.13'),
+    '3.5.16/root-pom-spring-boot-3.5.16.pom': parentPom('3.5.16', '3.5.16-LIV-1'),
+    '3.5.800/root-pom-spring-boot-3.5.800.pom': parentPom('3.5.8'),
+  };
   const http = async (url: string) => {
+    const pom = Object.keys(poms).find((k) => url.endsWith(`/com/corp/pom/root-pom-spring-boot/${k}`));
+    if (pom) return { status: 200, text: poms[pom]! };
     const key = Object.keys(meta).find((k) => url.includes(`/libs/${k}/maven-metadata.xml`));
     return key ? { status: 200, text: `<metadata><versioning><versions>${meta[key]!.map((v) => `<version>${v}</version>`).join('')}</versions></versioning></metadata>` } : { status: 404, text: '' };
   };
@@ -289,7 +298,7 @@ test('missing policy values are looked up in Artifactory and written only after 
   const knowledge = readFileSync(path.join(root, '.spring-upgrade/knowledge/upgrade-knowledge.md'), 'utf8');
   assert.match(knowledge, /<!-- slot: ENT_LIB_PINS -->/);
   const json = JSON.parse(/```json\n([\s\S]*?)```/.exec(knowledge)![1]!);
-  assert.deepEqual(json, { parent: { ga: 'com.corp.pom:root-pom-spring-boot', pins: { '3.3': '3.3.2-SNAPSHOT', '3.4': '3.4.13', '3.5': '3.5.16' } }, libraries: { 'com.corp.tools:micro-tools': { '3.3': '3.3.2-LIV-7', '3.4': '3.4.13-LIV-2', '3.5': '3.5.16-LIV-3' } } });
+  assert.deepEqual(json, { parent: { ga: 'com.corp.pom:root-pom-spring-boot', pins: { '3.3': '3.3.2-SNAPSHOT', '3.4': '3.4.13', '3.5': '3.5.16' } }, libraries: { 'com.corp.tools:micro-tools': { '3.3': '3.3.2-LIV-7', '3.4': '3.4.13-LIV-2', '3.5': '3.5.16-LIV-1' } } });
 });
 
 test('Spring Cloud version found nowhere: the wizard asks, validates the train and records the developer as source', async () => {

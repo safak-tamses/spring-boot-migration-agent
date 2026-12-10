@@ -1,6 +1,6 @@
 import { isMap, isSeq, parseDocument, visit } from 'yaml';
 import type { VersionCatalog } from '../artifactory/catalog.js';
-import { ga, type PomFile } from '../pom/pom-file.js';
+import { ga, PomFile as PomFileCtor, type PomFile } from '../pom/pom-file.js';
 import { compareMinors, compareVersions, jumpKey, minorOf } from '../util/version.js';
 import { isPlaceholder } from './load.js';
 import { stopsBetween } from './chain.js';
@@ -250,12 +250,44 @@ export function suggestEnterpriseParent(policy: Policy, rootPom: PomFile, bootRe
   return out;
 }
 
-export interface EntLibPinsSuggestion { content: { parent: { ga: string; pins: Record<string, string> }; libraries: Record<string, Record<string, string>> }; sources: string[]; unresolved: string[] }
+export interface EntLibPinsSuggestion {
+  content: { parent: { ga: string; pins: Record<string, string> }; libraries: Record<string, Record<string, string>> };
+  sources: string[]; unresolved: string[];
+  /** Boot version each inspected parent candidate brings, per minor (for the developer's decision). */
+  parentBoot: Record<string, { version: string; boot?: string }[]>;
+}
+
+const BOOT_PARENT_GAS = new Set([BOOT_STARTER_PARENT, BOOT_BOM_GA]);
+
+/** Spring Boot version (and merged properties) a POM chain brings, read from Artifactory without Maven. */
+export async function bootOfPom(catalog: VersionCatalog, gaKey: string, version: string, signal?: AbortSignal): Promise<{ boot?: string; props: Record<string, string> }> {
+  const props: Record<string, string> = {};
+  let cur: { ga: string; version: string } | undefined = { ga: gaKey, version };
+  for (let depth = 0; cur && depth < 5; depth++) {
+    if (BOOT_PARENT_GAS.has(cur.ga)) return { boot: cur.version, props };
+    let text: string | undefined;
+    try { text = await catalog.pom(cur.ga, cur.version, { signal }); } catch { text = undefined; }
+    if (!text) return { props };
+    const pom = new PomFileCtor('pom.xml', text);
+    for (const [k, v] of Object.entries(pom.properties())) props[k] ??= v;
+    const res = (v?: string) => v?.replace(/\$\{([^}]+)\}/g, (_m, k: string) => props[k] ?? `\${${k}}`);
+    const prop = res(props['spring-boot.version']);
+    if (prop && !prop.includes('${')) return { boot: prop, props };
+    const bom = pom.dependencies('dependencyManagement').find((d) => ga(d) === BOOT_BOM_GA);
+    const bv = res(bom?.rawVersion ?? bom?.version);
+    if (bv && !bv.includes('${')) return { boot: bv, props };
+    const parent = pom.parent();
+    cur = parent?.version ? { ga: ga(parent), version: res(parent.version)! } : undefined;
+  }
+  return { props };
+}
 
 /**
- * ENT_LIB_PINS knowledge proposal: per Boot minor on the path, the enterprise parent and enterprise BOM
- * versions whose version starts with that minor (e.g. 3.5.x, 3.5.x-LIV-nnn). Written as a knowledge *source*;
- * it is only used after the normal propose → approve → lock flow.
+ * ENT_LIB_PINS proposal from Artifactory. For each Boot minor on the path the parent version is the one whose POM
+ * chain brings exactly the policy Boot pin (corporate numbering such as 3.5.800-SNAPSHOT is not guessed from the
+ * version string); enterprise BOM versions come from that parent's properties when it manages them, otherwise the
+ * version built for the Boot pin, otherwise the newest of the minor. Written as a knowledge *source*; it is used
+ * only after propose → approve → lock.
  */
 export async function suggestEntLibPins(policy: Policy, rootPom: PomFile, current: string, target: string, l: Lookup): Promise<EntLibPinsSuggestion | undefined> {
   const parent = rootPom.parent();
@@ -264,21 +296,29 @@ export async function suggestEntLibPins(policy: Policy, rootPom: PomFile, curren
   const minors = stopsBetween(policy, current, target);
   const allowSnap = !!policy.enterprise?.allowSnapshots;
   const groups = policy.enterprise?.groups?.length ? policy.enterprise.groups : [parent.groupId.split('.').slice(0, 2).join('.')];
-  const pick = (versions: string[], minor: string) => {
-    const inMinor = versions.filter((v) => v.startsWith(`${minor}.`));
-    // Corporate versions usually follow the Boot version (3.5.16, 3.5.16-SNAPSHOT, 3.5.16-LIV-3): prefer the ones
-    // built for the policy's exact Boot pin over the newest version of the minor.
+  const byPin = (versions: string[], minor: string) => {
+    const inMinor = versions.filter((v) => v.startsWith(`${minor}.`) && (allowSnap || isRelease(v)));
     const pin = policy.boot.pins[minor];
     const aligned = pin && !isPlaceholder(pin) ? inMinor.filter((v) => v === pin || v.startsWith(`${pin}-`)) : [];
     const pool = aligned.length ? aligned : inMinor;
-    return latestOf(pool.filter(isRelease)) ?? (allowSnap ? latestOf(pool) : undefined);
+    return latestOf(pool.filter(isRelease)) ?? latestOf(pool);
   };
-  const res: EntLibPinsSuggestion = { content: { parent: { ga: ga(parent), pins: parent.version ? { [curMinor]: parent.version } : {} }, libraries: {} }, sources: [], unresolved: [] };
+  const res: EntLibPinsSuggestion = { content: { parent: { ga: ga(parent), pins: parent.version ? { [curMinor]: parent.version } : {} }, libraries: {} }, sources: [], unresolved: [], parentBoot: {} };
   const pv = await versionsOf(l, ga(parent));
   res.sources.push(`Artifactory ${ga(parent)}${pv.error ? ` (${pv.error})` : ''}`);
+  const parentProps: Record<string, Record<string, string>> = {};
   for (const m of minors) {
-    const v = pick(pv.versions, m);
-    if (v) res.content.parent.pins[m] = v; else res.unresolved.push(`parent ${ga(parent)} has no ${m}.x version${allowSnap ? '' : ' (releases only; SNAPSHOTs need enterprise.allowSnapshots)'}`);
+    const pin = policy.boot.pins[m];
+    const candidates = pv.versions.filter((v) => v.startsWith(`${m}.`) && (allowSnap || isRelease(v))).sort(compareVersions).reverse().slice(0, 20);
+    res.parentBoot[m] = [];
+    let chosen: string | undefined;
+    for (const v of candidates) {
+      const b = await bootOfPom(l.catalog, ga(parent), v, l.signal);
+      res.parentBoot[m]!.push({ version: v, boot: b.boot });
+      if (pin && b.boot === pin && (!chosen || (isRelease(v) && !isRelease(chosen)))) { chosen = v; parentProps[m] = b.props; }
+    }
+    if (chosen) res.content.parent.pins[m] = chosen;
+    else res.unresolved.push(`no ${ga(parent)} ${m}.x version brings Spring Boot ${pin ?? '?'} (checked: ${res.parentBoot[m]!.map((x) => `${x.version}→${x.boot ?? '?'}`).join(', ') || 'none found'})`);
   }
   const libs = rootPom.dependencies('dependencyManagement').filter((d) => d.scope === 'import' && groups.some((g) => d.groupId === g || d.groupId.startsWith(`${g}.`)));
   for (const d of libs) {
@@ -288,8 +328,9 @@ export async function suggestEntLibPins(policy: Policy, rootPom: PomFile, curren
     const lv = await versionsOf(l, key);
     res.sources.push(`Artifactory ${key}${lv.error ? ` (${lv.error})` : ''}`);
     for (const m of minors) {
-      const v = pick(lv.versions, m);
-      if (v) pins[m] = v; else res.unresolved.push(`${key} has no version starting with ${m}.`);
+      const managed = parentProps[m] && Object.entries(parentProps[m]!).find(([k, v]) => k.startsWith(`${d.artifactId}.`) && /version$/.test(k) && !v.includes('${'))?.[1];
+      const v = managed ?? byPin(lv.versions, m);
+      if (v) pins[m] = v; else res.unresolved.push(`${key} has no version for ${m}`);
     }
     res.content.libraries[key] = pins;
   }

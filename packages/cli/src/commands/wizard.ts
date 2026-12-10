@@ -651,6 +651,14 @@ class Wizard {
       const missingSlots = DRAFTABLE_SLOTS.filter((sl) => !c.knowledge.bound(sl) && !localSlots.has(sl) && (sl !== 'PRECHECKS' || /PRECHECKS/.test(blockedText)));
       const needDrafts = /knowledge slot|slot is not bound|Bind [A-Z_]+/.test(blockedText) && missingSlots.length > 0;
       if (needDrafts) choices.push({ label: `Draft the missing knowledge (${missingSlots.join(', ')}) from Confluence/policy/project for your approval`, value: 'drafts' });
+      const interruptedStep = /step (F\d\.\d+) was interrupted and left uncommitted changes/.exec(result.message)?.[1];
+      if (interruptedStep) choices.push({ label: `Discard the unfinished changes of ${interruptedStep} and run it again (sbu recover; shows the files first)`, value: 'recover' });
+      const parentMismatch = /enterprise parent (\S+):(\S+) \(ENT_LIB_PINS ([\d.]+)\) brings Spring Boot ([\w.-]+), but the policy pin for [\d.]+ is ([\w.-]+)/.exec(result.message);
+      if (parentMismatch) {
+        const [, , pv, minor, brings, pin] = parentMismatch;
+        choices.push({ label: `Re-draft ENT_LIB_PINS from Artifactory: pick the ${minor} parent that brings Spring Boot ${pin} (currently ${pv} → ${brings})`, value: 'entfix' });
+        choices.push({ label: `Keep the parent and target Spring Boot ${brings} instead (policy boot.pins.${minor} = ${brings})`, value: 'pinfix' });
+      }
       if (approvedUnlocked.length) choices.push({ label: `Lock ${approvedUnlocked.length} approved knowledge item(s) (sbu knowledge lock)${c.fs.exists(PATHS.planLock) ? ' (new slots are fine; changing knowledge the plan was locked with makes it stale)' : ''}`, value: 'lock' });
       const st = c.fs.exists(PATHS.planLock) ? (await openEngine(c)).state : undefined;
       if (st?.workBranch) choices.push({ label: 'Start the whole upgrade over from F0 (after correcting policy/knowledge; this work branch is kept as -abandoned-)', value: 'startover' });
@@ -659,6 +667,28 @@ class Wizard {
       printBlockers(this.ctx, result);
       const action = await this.p.select('\nWhat next?', choices, { default: choices.length - 1 });
       if (action === 'stop') break;
+      if (action === 'entfix' || action === 'pinfix') {
+        const [, , , minor, brings] = parentMismatch!;
+        if (action === 'pinfix') {
+          await this.writePolicy(plan, [{ path: `boot.pins.${minor}`, keys: ['boot', 'pins', minor!], value: brings, source: `Spring Boot version brought by the approved enterprise parent (ENT_LIB_PINS ${minor})` }]);
+          continue;
+        }
+        const inputs = await c.fs.readJson<ResolvedInputs>(PATHS.inputs);
+        const repoFiles = await collectRepoFiles(c.fs);
+        const target = plan.target?.minor ?? inputs?.target.minor;
+        if (!inputs?.boot.version || !target) { this.say('  ! inputs not resolved yet'); continue; }
+        const sug = await suggestEntLibPins(plan.policy.policy, repoFiles.poms[0]!, inputs.boot.version, target, { catalog: c.catalog, signal: this.ctx.signal });
+        if (!sug) { this.say('  ! no enterprise parent in the root POM'); continue; }
+        for (const [m, list] of Object.entries(sug.parentBoot)) this.say(`  ${m}: ${list.map((x) => `${x.version} → Boot ${x.boot ?? '?'}`).join(', ') || 'no candidates'}`);
+        this.say(JSON.stringify(sug.content, null, 2).split('\n').map((l) => '    ' + l).join('\n'));
+        for (const u of sug.unresolved) this.say(`  ? ${u}`);
+        if (sug.unresolved.some((u) => u.startsWith('no '))) { this.say('  No parent version matches the policy pin; choose the other option or ask the platform team for that parent.'); continue; }
+        if (!(await this.p.confirm('  Write this ENT_LIB_PINS block and open its approval request?', { default: true }))) continue;
+        const rel = await this.writeKnowledgeBlock(plan.root, c, 'ENT_LIB_PINS', sug.content, 'parent chosen by the Spring Boot version it brings (Artifactory)');
+        const ids = await c.knowledgeSession.propose();
+        this.say(`  ENT_LIB_PINS written to ${rel}; ${ids.length} approval request(s) opened — approve and lock it next.`);
+        continue;
+      }
       if (action === 'startover') {
         const reason = await this.p.text('  Reason for starting over (recorded)', { validate: (v) => (v.trim().length >= 5 ? undefined : 'a short reason is required') });
         if (!(await this.p.confirm('  Start over from F0 now? Nothing is deleted: the work branch and evidence are archived.', { default: false }))) continue;
