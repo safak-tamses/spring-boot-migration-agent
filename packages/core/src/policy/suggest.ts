@@ -311,10 +311,15 @@ export function applyPolicySuggestions(text: string, approved: PolicySuggestion[
   return doc.toString({ lineWidth: 0 });
 }
 
-/** Insert or replace the ENT_LIB_PINS block in a knowledge Markdown file. */
-export function upsertEntLibPinsBlock(markdown: string, content: unknown, header: string): string {
-  const block = `<!-- slot: ENT_LIB_PINS -->\n<!-- ${header} -->\n\`\`\`json\n${JSON.stringify(content, null, 2)}\n\`\`\`\n`;
-  const re = /<!--\s*slot:\s*ENT_LIB_PINS\s*-->[\s\S]*?```json[\s\S]*?```\n?/;
+/** Insert or replace the block of one knowledge slot in a knowledge Markdown file. */
+export function upsertKnowledgeBlock(markdown: string, slot: string, content: unknown, header: string): string {
+  const block = `<!-- slot: ${slot} -->\n<!-- ${header} -->\n\`\`\`json\n${JSON.stringify(content, null, 2)}\n\`\`\`\n`;
+  const re = new RegExp(`<!--\\s*slot:\\s*${slot}\\s*-->[\\s\\S]*?\`\`\`json[\\s\\S]*?\`\`\`\\n?`);
   if (re.test(markdown)) return markdown.replace(re, block);
   return `${markdown.replace(/\s*$/, '')}${markdown.trim() ? '\n\n' : ''}${block}`;
+}
+
+/** Insert or replace the ENT_LIB_PINS block in a knowledge Markdown file. */
+export function upsertEntLibPinsBlock(markdown: string, content: unknown, header: string): string {
+  return upsertKnowledgeBlock(markdown, 'ENT_LIB_PINS', content, header);
 }

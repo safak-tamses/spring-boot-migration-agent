@@ -3,7 +3,7 @@ import * as path from 'node:path';
 import {
   artifactoryConfig, ARTIFACTORY_ENV, buildReport, cacheManifest, CancelledError, collectRepoFiles, confluenceConfig, CONFLUENCE_ENV, deriveJumps,
   EXIT_CODES, GATE_CONTRACT_VERSION, ga, isPlaceholder, javaReleaseOf, loadPolicyFile, locatePolicy, ModelSelection, neededPolicyPaths, NodeFileSystem,
-  parseJavaRelease, PATHS, resolveEffectiveBoot, type PomFile, selectabilityGaps, suggestPolicyValues, suggestEnterpriseParent, suggestEntLibPins, applyPolicySuggestions, documentedVersions, documentedCloudVersions, KNOWN_CLOUD_TRAINS, type DocumentedVersion, type DocumentedCloudVersion, upsertEntLibPinsBlock, parsePolicy, type PolicySuggestion, previewConfluence, readUserInputs, SbuError, SLOT_IDS, unresolvedPaths, validateUserInputs, writeReport,
+  parseJavaRelease, PATHS, resolveEffectiveBoot, type PomFile, selectabilityGaps, suggestPolicyValues, suggestEnterpriseParent, suggestEntLibPins, applyPolicySuggestions, upsertKnowledgeBlock, draftPrechecks, scanInventory, CONFLUENCE_CACHE, type ResolvedInputs, documentedVersions, documentedCloudVersions, KNOWN_CLOUD_TRAINS, type DocumentedVersion, type DocumentedCloudVersion, upsertEntLibPinsBlock, parsePolicy, type PolicySuggestion, previewConfluence, readUserInputs, SbuError, SLOT_IDS, unresolvedPaths, validateUserInputs, writeReport,
   type Approval, type Composed, type Credentials, type KnowledgeView, type LoadedPolicy, type LocalStart, type ProjectFacts, type RunResult,
   type TargetOption, type UpgradeReport, type UserInputs, type UserInputsPatch,
 } from '@spring-upgrade/core';
@@ -466,13 +466,54 @@ class Wizard {
     if (!this.interactive) return;
     const ok = await this.p.select('Write this ENT_LIB_PINS block to the knowledge file? It still needs knowledge approval and lock before the run uses it.', [{ label: 'Write it', value: true }, { label: 'Skip', value: false }]);
     if (!ok) return;
-    const existing = items.map((i) => i.source).find((src) => !src.startsWith('.spring-upgrade/cache/') && c.fs.exists(src));
-    const rel = existing ?? (c.fs.exists('knowledge') ? 'knowledge/upgrade-knowledge.md' : '.spring-upgrade/knowledge/upgrade-knowledge.md');
-    const abs = path.join(plan.root, rel);
+    const rel = await this.writeKnowledgeBlock(plan.root, c, 'ENT_LIB_PINS', sug.content, 'suggested from Artifactory');
+    this.say(`  ENT_LIB_PINS written to ${rel}; the wizard asks for its approval and lock before the run.`);
+  }
+
+  /** Write one slot block into the project's knowledge file (never into the Confluence cache). Returns the relative path. */
+  private async writeKnowledgeBlock(root: string, c: Composed, slot: string, content: unknown, origin: string): Promise<string> {
+    const items = await c.knowledgeSession.items();
+    const local = (src: string) => !src.startsWith('.spring-upgrade/cache/') && c.fs.exists(src);
+    const existing = items.filter((i) => i.slot === slot).map((i) => i.source).find(local) ?? items.map((i) => i.source).find(local);
+    // Prefer the runtime directory: changes there do not make the working tree dirty.
+    const rel = existing ?? (c.fs.exists('.spring-upgrade/knowledge') || !c.fs.exists('knowledge') ? '.spring-upgrade/knowledge/upgrade-knowledge.md' : 'knowledge/upgrade-knowledge.md');
+    const abs = path.join(root, rel);
     mkdirSync(path.dirname(abs), { recursive: true });
     const before = existsSync(abs) ? readFileSync(abs, 'utf8') : '# Upgrade knowledge\n';
-    writeFileSync(abs, upsertEntLibPinsBlock(before, sug.content, `suggested from Artifactory, written by ${this.ctx.decider()} on ${new Date().toISOString().slice(0, 10)} (sbu wizard)`));
-    this.say(`  ENT_LIB_PINS written to ${rel}; the wizard asks for its approval and lock before the run.`);
+    writeFileSync(abs, upsertKnowledgeBlock(before, slot, content, `${origin}, written by ${this.ctx.decider()} on ${new Date().toISOString().slice(0, 10)} (sbu wizard)`));
+    return rel;
+  }
+
+  /** PRECHECKS draft from the synced Confluence pages of the target version, or generated from the project facts. */
+  private async draftPrechecks(plan: Plan, c: Composed): Promise<boolean> {
+    const pages: { title: string; text: string }[] = [];
+    for (const f of await c.fs.list(`${CONFLUENCE_CACHE}/pages`)) {
+      if (!f.endsWith('.md')) continue;
+      const text = await c.fs.read(`${CONFLUENCE_CACHE}/pages/${f}`);
+      pages.push({ title: (/^#\s+(.*)$/m.exec(text)?.[1] ?? f).trim(), text });
+    }
+    const inputs = await c.fs.readJson<ResolvedInputs>(PATHS.inputs);
+    const repo = await collectRepoFiles(c.fs);
+    const inv = await scanInventory(c.fs, repo.poms, repo.modules);
+    const counts = new Map<string, number>();
+    for (const fd of inv.findings) counts.set(fd.rule, (counts.get(fd.rule) ?? 0) + 1);
+    const ent = c.knowledge.get<{ libraries?: Record<string, unknown> }>('ENT_LIB_PINS');
+    const target = plan.target?.minor ?? inputs?.target.minor;
+    if (!target) { this.say('  ! no target selected; cannot draft PRECHECKS'); return false; }
+    const draft = draftPrechecks(pages, {
+      target: plan.target?.pin ?? inputs?.target.pin ?? target, current: inputs?.boot.version, baseBranch: inputs?.repo.baseBranch,
+      technologies: inv.technologies, enterpriseParent: inputs?.enterprise.parent, enterpriseLibraries: Object.keys(ent?.libraries ?? {}),
+      cloud: inputs?.cloud, localStart: inputs?.localStart.possible, findings: [...counts].map(([rule, count]) => ({ rule, count })),
+    }, plan.target?.pin ?? inputs?.target.pin);
+    const origin = { confluence: 'extracted from Confluence', generated: 'generated from the project (Confluence pages of the target have no prerequisite section)', 'confluence+generated': 'extracted from Confluence and completed from the project' }[draft.origin];
+    this.say(`\n  PRECHECKS draft — ${origin}:`);
+    for (const i of draft.items) this.say(`    ${i.id}  ${i.text}${draft.origin !== 'generated' ? `\n          (${i.source})` : ''}`);
+    const ok = await this.p.select('Write this PRECHECKS draft and open its approval request? (each item is approved again in F0.7)', [{ label: 'Write it and open the approval request', value: true }, { label: 'Skip — I will write PRECHECKS myself', value: false }]);
+    if (!ok) return false;
+    const rel = await this.writeKnowledgeBlock(plan.root, c, 'PRECHECKS', { items: draft.items }, origin);
+    const ids = await c.knowledgeSession.propose();
+    this.say(`  PRECHECKS written to ${rel}; ${ids.length} approval request(s) opened — review, approve and lock them next.`);
+    return true;
   }
 
 
@@ -535,12 +576,16 @@ class Wizard {
       const choices: Choice<string>[] = [];
       if (pending.length) choices.push({ label: `Review ${pending.length} pending approval(s) now (each needs your explicit decision)`, value: 'review' });
       if (unproposed.length) choices.push({ label: `Open approval requests for ${unproposed.length} knowledge item(s) (sbu knowledge propose)`, value: 'propose' });
+      const allItems = await c.knowledgeSession.items();
+      const needPrechecks = !c.knowledge.bound('PRECHECKS') && !allItems.some((i) => i.slot === 'PRECHECKS' && !i.source.startsWith('.spring-upgrade/cache/')) && /PRECHECKS/.test(`${result.message} ${JSON.stringify(result.actions ?? [])}`);
+      if (needPrechecks) choices.push({ label: 'Draft PRECHECKS from Confluence (or generate them from the project) for your approval', value: 'prechecks' });
       if (approvedUnlocked.length) choices.push({ label: `Lock ${approvedUnlocked.length} approved knowledge item(s) (sbu knowledge lock)${c.fs.exists(PATHS.planLock) ? ' — WARNING: makes the locked plan stale' : ''}`, value: 'lock' });
       choices.push({ label: 'I fixed something outside the wizard — run again', value: 'rerun' });
       choices.push({ label: 'Stop here (resume later with sbu run or sbu wizard)', value: 'stop' });
       printBlockers(this.ctx, result);
       const action = await this.p.select('\nWhat next?', choices, { default: choices.length - 1 });
       if (action === 'stop') break;
+      if (action === 'prechecks') { await this.draftPrechecks(plan, c); continue; }
       if (action === 'propose') { const ids = await c.knowledgeSession.propose(); this.say(`  ${ids.length} approval request(s) opened`); continue; }
       if (action === 'lock') { const lock = await c.knowledgeSession.lock(); this.say(`  locked ${lock.bindings.length} binding(s)`); continue; }
       if (action === 'review') { const decided = await this.reviewApprovals(c, pending); if (!decided) continue; }
