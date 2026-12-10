@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import * as path from 'node:path';
 import { main, helpText } from '../src/main.js';
-import { captureIo, composeWith, effectivePomFor, ENTERPRISE_POM, FakeRunner, fakeHttp, policyYaml, project, ScriptedPrompter } from './harness.js';
+import { captureIo, composeWith, effectivePomFor, ENTERPRISE_POM, POM, FakeRunner, fakeHttp, policyYaml, project, ScriptedPrompter } from './harness.js';
 
 const TOKEN = 'conf-secret-token-98765';
 const NO_LOCAL = { select: /^No/ };
@@ -290,4 +290,28 @@ test('missing policy values are looked up in Artifactory and written only after 
   assert.match(knowledge, /<!-- slot: ENT_LIB_PINS -->/);
   const json = JSON.parse(/```json\n([\s\S]*?)```/.exec(knowledge)![1]!);
   assert.deepEqual(json, { parent: { ga: 'com.corp.pom:root-pom-spring-boot', pins: { '3.3': '3.3.2-SNAPSHOT', '3.4': '3.4.13', '3.5': '3.5.16' } }, libraries: { 'com.corp.tools:micro-tools': { '3.3': '3.3.2-LIV-7', '3.4': '3.4.13-LIV-2', '3.5': '3.5.16-LIV-3' } } });
+});
+
+test('Spring Cloud version found nowhere: the wizard asks, validates the train and records the developer as source', async () => {
+  const pom = POM('3.3.2').replace('<dependencies>', `<dependencyManagement><dependencies>
+      <dependency><groupId>org.springframework.cloud</groupId><artifactId>spring-cloud-dependencies</artifactId><version>2023.0.3</version><type>pom</type><scope>import</scope></dependency>
+    </dependencies></dependencyManagement>
+    <dependencies>`);
+  const root = project({ pom });
+  const cap = captureIo(root, { SBU_DECIDER: 'bob' });
+  const p = new ScriptedPrompter([
+    { text: root }, NO_LOCAL,
+    { text: '2024.0.2' },          // Boot 3.4 → train 2024.0
+    { text: '' },                  // Boot 3.5 → left open
+    { select: /Approve all/ },
+    { select: /3\.4/ }, { confirm: false },
+  ]);
+  const code = await main(['wizard'], cap.io, { prompter: p, compose: composeWith(new FakeRunner()) });
+  assert.equal(code, 0, cap.text());
+  assert.equal(p.remaining, 0);
+  assert.match(p.asked.find((a) => /Boot 3\.4/.test(a.question))!.question, /train 2024\.0\.x/);
+  const policy = readFileSync(path.join(root, 'policy.yaml'), 'utf8');
+  assert.match(policy, /"3\.4": \{ train: "2024\.0", version: "2024\.0\.2" \}|"3\.4":\s*\n\s*train: "2024\.0"\s*\n\s*version: "2024\.0\.2"/);
+  assert.match(policy, /\(entered by bob\); approved by bob/);
+  assert.match(cap.text(), /\? cloud\.trains\.3\.5\.version/);
 });

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
-import { applyPolicySuggestions, documentedVersions, parsePolicy, suggestPolicyValues, VersionCatalog, NodeFileSystem } from '../src/index.js';
+import { applyPolicySuggestions, documentedCloudVersions, documentedVersions, parsePolicy, suggestPolicyValues, VersionCatalog, NodeFileSystem } from '../src/index.js';
 
 const POLICY = `version: 1
 chain: { stops: ["3.4", "3.5", "4.0"], allowedTargets: ["3.5", "4.0"] }
@@ -52,4 +52,25 @@ test('Artifactory without the artifact explains the repository gap', async () =>
   const policy = parsePolicy(POLICY, 'p.yaml');
   const r = await suggestPolicyValues(policy.policy, '3.4.5', '3.5', ['boot.pins.3.5'], { catalog: await catalog({}) });
   assert.match(r.unresolved[0]!.reason, /tech-java has no maven-metadata\.xml for org\.springframework\.boot:spring-boot-dependencies/);
+});
+
+test('Spring Cloud: Confluence page of the Boot minor first, Artifactory second, otherwise unresolved (the wizard asks)', async () => {
+  const policy = parsePolicy(POLICY.replace('"3.4->3.5": { recipe: "<recipe>", artifacts: ["<org.openrewrite.recipe:rewrite-spring:version>"] }', '"3.4->3.5": { recipe: "R", artifacts: ["a:b:1"] }') , 'p.yaml');
+  const pages = [
+    { title: 'PAS/PKS/AKS/OCP Ortam Upgrade (v3.5.16)', text: 'Adımlar\n- <spring-cloud.version>2025.0.0</spring-cloud.version>\n- Spring Cloud sürümü: 2025.0.1 olmalı\n- Spring Cloud 2024.0.1 eski' },
+    { title: 'Spring Cloud 2025.0 notes', text: 'spring-cloud-dependencies 2025.0.9' },
+    { title: 'Spring Boot 4.0.1 Upgrade', text: 'no cloud info' },
+  ];
+  const documentedCloud = documentedCloudVersions(pages);
+  assert.deepEqual(documentedCloud.map((d) => `${d.bootMinor}=${d.version}`), ['3.5=2025.0.0', '3.5=2025.0.1', '3.5=2024.0.1']);
+  const cat = await catalog({ 'org.springframework.cloud:spring-cloud-dependencies': ['2025.1.0', '2025.1.1', '2025.1.2-RC1'] });
+  const r = await suggestPolicyValues(policy.policy, '3.4.5', '4.0', ['cloud.trains.3.5.version', 'cloud.trains.4.0.version'], { catalog: cat, documentedCloud });
+  const by = Object.fromEntries(r.suggestions.map((s) => [s.path, s]));
+  assert.deepEqual(by['cloud.trains.3.5']!.value, { train: '2025.0', version: '2025.0.1' });
+  assert.match(by['cloud.trains.3.5']!.source, /Confluence page "PAS\/PKS\/AKS\/OCP Ortam Upgrade \(v3\.5\.16\)"/);
+  assert.deepEqual(by['cloud.trains.4.0']!.value, { train: '2025.1', version: '2025.1.1' });
+  assert.match(by['cloud.trains.4.0']!.source, /Artifactory/);
+  const none = await suggestPolicyValues(policy.policy, '3.4.5', '3.5', ['cloud.trains.3.5.version'], { catalog: await catalog({}) });
+  assert.equal(none.suggestions.length, 0);
+  assert.match(none.unresolved[0]!.reason, /no Confluence page of Boot 3\.5 names a 2025\.0\.x version/);
 });

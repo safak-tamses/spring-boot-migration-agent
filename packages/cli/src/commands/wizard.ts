@@ -3,7 +3,7 @@ import * as path from 'node:path';
 import {
   artifactoryConfig, ARTIFACTORY_ENV, buildReport, cacheManifest, CancelledError, collectRepoFiles, confluenceConfig, CONFLUENCE_ENV, deriveJumps,
   EXIT_CODES, GATE_CONTRACT_VERSION, ga, isPlaceholder, javaReleaseOf, loadPolicyFile, locatePolicy, ModelSelection, neededPolicyPaths, NodeFileSystem,
-  parseJavaRelease, PATHS, resolveEffectiveBoot, type PomFile, selectabilityGaps, suggestPolicyValues, suggestEnterpriseParent, suggestEntLibPins, applyPolicySuggestions, documentedVersions, type DocumentedVersion, upsertEntLibPinsBlock, parsePolicy, type PolicySuggestion, previewConfluence, readUserInputs, SbuError, SLOT_IDS, unresolvedPaths, validateUserInputs, writeReport,
+  parseJavaRelease, PATHS, resolveEffectiveBoot, type PomFile, selectabilityGaps, suggestPolicyValues, suggestEnterpriseParent, suggestEntLibPins, applyPolicySuggestions, documentedVersions, documentedCloudVersions, KNOWN_CLOUD_TRAINS, type DocumentedVersion, type DocumentedCloudVersion, upsertEntLibPinsBlock, parsePolicy, type PolicySuggestion, previewConfluence, readUserInputs, SbuError, SLOT_IDS, unresolvedPaths, validateUserInputs, writeReport,
   type Approval, type Composed, type Credentials, type KnowledgeView, type LoadedPolicy, type LocalStart, type ProjectFacts, type RunResult,
   type TargetOption, type UpgradeReport, type UserInputs, type UserInputsPatch,
 } from '@spring-upgrade/core';
@@ -47,6 +47,7 @@ interface Plan {
   modelLabel: string;
   knowledge: string;
   documented?: DocumentedVersion[];
+  documentedCloud?: DocumentedCloudVersion[];
 }
 
 class Wizard {
@@ -122,8 +123,9 @@ class Wizard {
       // Policy values the target list needs (enterprise parent, exact pins): looked up, then approved by a human.
       const pre = suggestEnterpriseParent(plan.policy.policy, repo.poms[0]!, !!effectiveBoot);
       const gaps = selectabilityGaps(plan.policy.policy, currentBoot, inspected.usesCloud);
-      const found = gaps.target && gaps.missing.length ? await suggestPolicyValues(plan.policy.policy, currentBoot, gaps.target, gaps.missing, { catalog: t.catalog, signal: this.ctx.signal, documented: plan.documented }) : { suggestions: [], unresolved: [] };
-      const approved = await this.approveSuggestions(`Policy values the target list needs (stops up to ${gaps.target ?? '-'})`, [...pre, ...found.suggestions], found.unresolved);
+      const found = gaps.target && gaps.missing.length ? await suggestPolicyValues(plan.policy.policy, currentBoot, gaps.target, gaps.missing, { catalog: t.catalog, signal: this.ctx.signal, documented: plan.documented, documentedCloud: plan.documentedCloud }) : { suggestions: [], unresolved: [] };
+      const asked = await this.askCloudVersions(plan, found.unresolved);
+      const approved = await this.approveSuggestions(`Policy values the target list needs (stops up to ${gaps.target ?? '-'})`, [...pre, ...found.suggestions, ...asked.suggestions], asked.unresolved);
       if (approved.length) {
         await this.writePolicy(plan, approved);
         c = await this.compose(plan);
@@ -137,8 +139,9 @@ class Wizard {
     if (currentBoot) {
       const gaps = this.policyGaps(plan, inspected, rootJava, repo);
       if (gaps.missing.length) {
-        const sug = await suggestPolicyValues(plan.policy.policy, currentBoot, plan.target.minor, gaps.missing, { catalog: t.catalog, signal: this.ctx.signal, documented: plan.documented });
-        const approved = await this.approveSuggestions(`Policy values ${currentBoot} → ${plan.target.minor} still needs`, sug.suggestions, sug.unresolved);
+        const sug = await suggestPolicyValues(plan.policy.policy, currentBoot, plan.target.minor, gaps.missing, { catalog: t.catalog, signal: this.ctx.signal, documented: plan.documented, documentedCloud: plan.documentedCloud });
+        const asked = await this.askCloudVersions(plan, sug.unresolved);
+        const approved = await this.approveSuggestions(`Policy values ${currentBoot} → ${plan.target.minor} still needs`, [...sug.suggestions, ...asked.suggestions], asked.unresolved);
         if (approved.length) {
           await this.writePolicy(plan, approved);
           c = await this.compose(plan);
@@ -331,8 +334,9 @@ class Wizard {
     if (!c.confluence) { plan.knowledge = `Confluence not configured; ${cache}`; this.say(`  Confluence: not configured (${cache})`); return; }
     if (!c.confluence.credentials) { this.say(`  Confluence: no token (${cache}); synchronisation would report needs-token`); plan.confluence.status += `; ${cache}`; return; }
     try {
-      const pages = await previewConfluence(c.http, c.confluence, this.ctx.signal);
+      const pages = await previewConfluence(c.http, c.confluence, this.ctx.signal, { withText: true });
       plan.documented = documentedVersions(pages.map((x) => x.title));
+      plan.documentedCloud = documentedCloudVersions(pages);
       this.say(`  Confluence: ${pages.length} page(s) in scope${pages.length ? `: ${pages.slice(0, 5).map((x) => x.title).join(', ')}${pages.length > 5 ? ', …' : ''}` : ''} (${cache})`);
       plan.confluence.status += `; ${pages.length} page(s) in scope`;
     } catch (e) {
@@ -382,6 +386,27 @@ class Wizard {
     const all = [...problems, ...missing.map((m) => `policy ${m} is missing or a placeholder`)];
     if (all.length) throw new SbuError('POLICY_INVALID', `the approved policy cannot support ${current} → ${plan.target.minor} yet:\n  - ${all.join('\n  - ')}\nFill these with approved values in ${plan.policy.path} (or approve the looked-up suggestions); the wizard never writes a value you did not approve.`);
     this.say(`  policy covers every value this path needs (${checked} checked)`);
+  }
+
+  /** Spring Cloud versions found neither in Confluence nor in Artifactory: ask the developer (empty answer = leave it open). */
+  private async askCloudVersions(plan: Plan, unresolved: { path: string; reason: string }[]): Promise<{ suggestions: PolicySuggestion[]; unresolved: { path: string; reason: string }[] }> {
+    const suggestions: PolicySuggestion[] = [];
+    const rest: { path: string; reason: string }[] = [];
+    for (const u of unresolved) {
+      const m = /^cloud\.trains\.(.+)\.version$/.exec(u.path);
+      if (!m || !this.interactive) { rest.push(u); continue; }
+      const minor = m[1]!;
+      const declared = plan.policy.policy.cloud?.trains?.[minor]?.train;
+      const train = declared && !isPlaceholder(declared) ? declared : KNOWN_CLOUD_TRAINS[minor];
+      this.say(`  ? ${u.path}: ${u.reason}`);
+      const v = await this.p.text(`  Spring Cloud version for Boot ${minor}${train ? ` (train ${train}.x)` : ''} — empty to leave it open`, {
+        validate: (x) => !x ? undefined : !/^20\d\d\.\d+\.\d+$/.test(x) ? 'use a release like 2025.0.1' : train && !x.startsWith(`${train}.`) ? `Boot ${minor} uses the ${train}.x train` : undefined,
+      });
+      if (!v) { rest.push(u); continue; }
+      const minimum = plan.policy.policy.cloud?.trains?.[minor]?.minimum;
+      suggestions.push({ path: `cloud.trains.${minor}`, keys: ['cloud', 'trains', minor], value: { ...(minimum ? { minimum } : {}), train: train ?? v.split('.').slice(0, 2).join('.'), version: v }, source: `entered by ${this.ctx.decider()}` });
+    }
+    return { suggestions, unresolved: rest };
   }
 
   /** Show looked-up values with their source; only values a human approves are returned. */

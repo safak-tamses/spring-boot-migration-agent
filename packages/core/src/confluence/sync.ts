@@ -49,9 +49,10 @@ async function search(http: HttpClient, cfg: ConfluenceConfig, expand: boolean, 
 }
 
 /** Read-only preview: lists pages in scope without writing anything. */
-export async function previewConfluence(http: HttpClient, cfg: ConfluenceConfig, signal?: AbortSignal): Promise<PageSummary[]> {
+export async function previewConfluence(http: HttpClient, cfg: ConfluenceConfig, signal?: AbortSignal, opts: { withText?: boolean } = {}): Promise<(PageSummary & { text?: string })[]> {
   if (!cfg.credentials) throw new SbuError('CREDENTIALS', 'Confluence token missing');
-  return (await search(http, cfg, false, signal)).map((r) => ({ id: r.id, title: r.title, version: r.version?.number }));
+  // withText: page bodies as Markdown, in memory only (nothing is cached or written).
+  return (await search(http, cfg, !!opts.withText, signal)).map((r) => ({ id: r.id, title: r.title, version: r.version?.number, ...(opts.withText ? { text: storageToMarkdown(r.title, r.body?.storage?.value ?? '') } : {}) }));
 }
 
 export async function cacheManifest(fs: NodeFileSystem): Promise<Manifest | undefined> {

@@ -51,12 +51,32 @@ export function recipeNameFor(to: string): string | undefined {
 /** A version named by an approved document (e.g. a Confluence page title "Spring Boot 3.5.16 Upgrade"). */
 export interface DocumentedVersion { version: string; source: string }
 
-interface Lookup { catalog: VersionCatalog; signal?: AbortSignal; refresh?: boolean; documented?: DocumentedVersion[] }
+/** A Spring Cloud version named in an approved document, tied to the Boot minor of that document. */
+export interface DocumentedCloudVersion { bootMinor: string; version: string; source: string }
+
+interface Lookup { catalog: VersionCatalog; signal?: AbortSignal; refresh?: boolean; documented?: DocumentedVersion[]; documentedCloud?: DocumentedCloudVersion[] }
+
+const CLOUD_RE = /(?:spring[-\s]?cloud(?:[-.\s]?(?:dependencies|version|release|train|bom))?)[^\n\d]{0,80}?(20\d\d\.\d+\.\d+)/gi;
+
+/**
+ * Spring Cloud versions named in page texts ("spring-cloud.version 2025.0.0", "Spring Cloud: 2025.0.1"),
+ * attributed to the Boot minor(s) named in the page title. Pages without a Boot version in the title are ignored.
+ */
+export function documentedCloudVersions(pages: { title: string; text?: string }[]): DocumentedCloudVersion[] {
+  const out: DocumentedCloudVersion[] = [];
+  for (const p of pages) {
+    if (!p.text) continue;
+    const minors = [...new Set(documentedVersions([p.title]).map((d) => minorOf(d.version)))];
+    if (minors.length !== 1) continue;
+    for (const m of p.text.matchAll(CLOUD_RE)) out.push({ bootMinor: minors[0]!, version: m[1]!, source: `Confluence page "${p.title}"` });
+  }
+  return out;
+}
 
 /** x.y.z versions named in document titles (Confluence pages in the policy scope). */
 export function documentedVersions(titles: string[]): DocumentedVersion[] {
   const out: DocumentedVersion[] = [];
-  for (const t of titles) for (const m of t.matchAll(/(?<![\d.])v?(\d+\.\d+\.\d+)(?![\d.])/g)) out.push({ version: m[1]!, source: `Confluence page "${t}"` });
+  for (const t of titles) for (const m of t.matchAll(/(?<![\d.])v?([1-9]\.\d+\.\d+)(?![\d.])/g)) out.push({ version: m[1]!, source: `Confluence page "${t}"` });
   return out;
 }
 
@@ -149,13 +169,22 @@ export async function suggestPolicyValues(policy: Policy, current: string, targe
     const cloudPath = `cloud.trains.${to}.version`;
     if (want.has(cloudPath)) {
       const declared = policy.cloud?.trains?.[to]?.train;
-      const train = declared && !isPlaceholder(declared) ? declared : KNOWN_CLOUD_TRAINS[to];
-      if (!train) fail(cloudPath, `no known Spring Cloud train for Boot ${to}; set cloud.trains."${to}" from the Spring Cloud compatibility table`);
+      const known = declared && !isPlaceholder(declared) ? declared : KNOWN_CLOUD_TRAINS[to];
+      const minimum = policy.cloud?.trains?.[to]?.minimum ? { minimum: policy.cloud.trains[to]!.minimum } : {};
+      // 1) approved documentation (Confluence pages of this Boot minor), 2) Artifactory, 3) the wizard asks.
+      const docs = (l.documentedCloud ?? []).filter((d) => d.bootMinor === to && isRelease(d.version) && (!known || d.version.startsWith(`${known}.`)));
+      const doc = docs.find((d) => d.version === latestOf(docs.map((x) => x.version)));
+      const train = known;
+      if (doc) {
+        const docTrain = doc.version.split('.').slice(0, 2).join('.');
+        push({ path: `cloud.trains.${to}`, keys: ['cloud', 'trains', to], value: { ...minimum, train: train ?? docTrain, version: doc.version }, source: doc.source });
+        handled.add(cloudPath);
+      } else if (!train) fail(cloudPath, `no Confluence page of Boot ${to} names a Spring Cloud version, and no known train for Boot ${to}`);
       else {
         const r = await vers(CLOUD_BOM_GA);
         const v = latestOf(r.versions.filter((x) => x.startsWith(`${train}.`) && isRelease(x)));
-        if (!v) fail(cloudPath, r.error ?? `no ${train}.x release of ${CLOUD_BOM_GA} in Artifactory`);
-        else push({ path: `cloud.trains.${to}`, keys: ['cloud', 'trains', to], value: { ...(policy.cloud?.trains?.[to]?.minimum ? { minimum: policy.cloud.trains[to]!.minimum } : {}), train, version: v }, source: `Artifactory ${CLOUD_BOM_GA} (latest ${train}.x release${declared ? '' : '; train from the Spring Cloud compatibility table'})` });
+        if (!v) fail(cloudPath, `no Confluence page of Boot ${to} names a ${train}.x version, and ${r.error ?? `Artifactory has no ${train}.x release of ${CLOUD_BOM_GA}`}`);
+        else push({ path: `cloud.trains.${to}`, keys: ['cloud', 'trains', to], value: { ...minimum, train, version: v }, source: `Artifactory ${CLOUD_BOM_GA} (latest ${train}.x release${declared ? '' : '; train from the Spring Cloud compatibility table'})` });
         handled.add(cloudPath);
       }
     }
