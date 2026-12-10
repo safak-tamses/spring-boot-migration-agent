@@ -27,7 +27,13 @@ export class Maven {
   command(): string { return this.wrapper ? this.fs.abs(process.platform === 'win32' ? 'mvnw.cmd' : 'mvnw') : process.platform === 'win32' ? 'mvn.cmd' : 'mvn'; }
 
   javaHome(jdk: number | undefined): string | undefined {
-    if (jdk === undefined) return undefined;
+    if (jdk === undefined) {
+      // No release requested: keep an inherited JAVA_HOME; otherwise use the lowest configured JDK that exists,
+      // because mvn/mvn.cmd refuses to start without JAVA_HOME or java on PATH.
+      if (process.env.JAVA_HOME) return undefined;
+      const homes = Object.entries(this.policy.policy.java.jdkHomes).sort((a, b) => Number(a[0]) - Number(b[0])).map(([, h]) => h);
+      return homes.find((h) => existsSync(path.join(h, 'bin', process.platform === 'win32' ? 'java.exe' : 'java')));
+    }
     const home = this.policy.policy.java.jdkHomes[String(jdk)];
     if (!home) throw new SbuError('INPUT_INVALID', `policy java.jdkHomes.${jdk} is not configured`);
     return home;

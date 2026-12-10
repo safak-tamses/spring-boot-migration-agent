@@ -28,7 +28,10 @@ export async function measureEnvironment(exec: Exec, maven: Maven, policy: Loade
   for (const n of needed) if (!jdks[String(n)]) problems.push(`java.jdkHomes.${n} is not configured`);
   const mvn = await maven.run(['-v'], { timeoutMs: 60000, signal });
   const mavenVersion = /Apache Maven (\S+)/.exec(mvn.stdout)?.[1];
-  if (!mavenVersion) problems.push('Maven is not available');
+  if (!mavenVersion) {
+    const out = `${mvn.stdout}\n${mvn.stderr}`.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(-3).join(' | ');
+    problems.push(`Maven is not available (${maven.command()} -v: ${mvn.error ?? (out || `exit code ${mvn.code}`)})`);
+  }
   const settingsPath = path.join(os.homedir(), '.m2', 'settings.xml');
   const env = { os: `${os.platform()} ${os.arch()}`, maven: mavenVersion, jdks: Object.fromEntries(Object.entries(jdks).map(([k, v]) => [k, { version: v.version, ok: v.ok }])), settingsXml: existsSync(settingsPath) ? sha256(readFileSync(settingsPath)) : 'none', mavenArgs: policy.policy.build?.mavenArgs ?? [] };
   return { env, envHash: hashOf(env), problems, jdkHomes: Object.fromEntries(Object.entries(jdks).map(([k, v]) => [k, v.home])), mavenVersion };
