@@ -55,3 +55,17 @@ test('dry-run and run that align the same edit differently are equal by content 
   // a file the run changed that the dry-run did not touch
   assert.deepEqual((await compareByContent(exec, root, DRY, 'HEAD', read, ['pom.xml', 'src/X.java'], true)).onlyInRun, ['src/X.java']);
 });
+
+test('content comparison is immune to a global core.autocrlf=true (Windows Git default)', async () => {
+  const { root } = repo();
+  const home = mkdtempSync(path.join(tmpdir(), 'sbu-home-'));
+  writeFileSync(path.join(home, '.gitconfig'), '[core]\n\tautocrlf = true\n\tsafecrlf = true\n[apply]\n\twhitespace = error\n');
+  const prev = { HOME: process.env.HOME, XDG: process.env.XDG_CONFIG_HOME };
+  process.env.HOME = home; process.env.XDG_CONFIG_HOME = path.join(home, 'xdg');
+  try {
+    const exec = new Exec(new NodeProcessRunner(), root);
+    const read = async (f: string) => readFileSync(path.join(root, f), 'utf8');
+    const r = await compareByContent(exec, root, DRY, 'HEAD', read, ['pom.xml'], true);
+    assert.equal(r.equal, true, JSON.stringify(r));
+  } finally { process.env.HOME = prev.HOME; process.env.XDG_CONFIG_HOME = prev.XDG; }
+});

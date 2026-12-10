@@ -39,15 +39,17 @@ export async function compareByContent(exec: Exec, root: string, dryPatch: strin
     // OpenRewrite's "@@ … @@ <recipe name>" hunk suffixes are harmless for git apply; line endings are normalised.
     writeFileSync(path.join(dir, '.dry-run.patch'), norm(dryPatch, normalizeLineEndings));
     // A throwaway repository so that git apply works relative to this directory (never the project).
-    await exec.run('git', ['init', '-q'], { cwd: dir, timeoutMs: 60000 });
+    // autocrlf/eol settings (Windows Git defaults to core.autocrlf=true) must not convert what git apply writes.
+    const plain = ['-c', 'core.autocrlf=false', '-c', 'core.eol=lf', '-c', 'core.safecrlf=false', '-c', 'apply.whitespace=nowarn'];
+    await exec.run('git', [...plain, 'init', '-q'], { cwd: dir, timeoutMs: 60000 });
     // --reject applies what it can and leaves <file>.rej for hunks that do not fit the base file.
-    const applied = await exec.run('git', ['apply', '-p1', '--whitespace=nowarn', '--reject', '.dry-run.patch'], { cwd: dir, timeoutMs: 60000 });
+    const applied = await exec.run('git', [...plain, 'apply', '-p1', '--whitespace=nowarn', '--reject', '.dry-run.patch'], { cwd: dir, timeoutMs: 60000 });
     for (const f of files) { try { readFileSync(path.join(dir, `${f.path}.rej`)); out.unappliable.push(f.path); } catch { /* applied cleanly */ } }
     // A patch git cannot parse at all leaves no .rej files: every file counts as not reproducible.
     if (applied.code !== 0 && !out.unappliable.length) out.unappliable.push(...files.map((f) => f.path));
     for (const f of files) {
       let expected: string | undefined;
-      try { expected = f.deleted ? undefined : readFileSync(path.join(dir, f.path), 'utf8'); } catch { expected = undefined; }
+      try { expected = f.deleted ? undefined : norm(readFileSync(path.join(dir, f.path), 'utf8'), normalizeLineEndings); } catch { expected = undefined; }
       const actual = await after(f.path);
       if (actual === undefined && expected === undefined) continue;
       if (actual === undefined) { out.onlyInDryRun.push(f.path); continue; }

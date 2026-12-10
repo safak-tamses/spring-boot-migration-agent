@@ -610,6 +610,18 @@ class Wizard {
       const c = await this.compose(plan);
       result = await executeRun(this.ctx, c, { kind: 'end' }, { sync: false });
       this.say(`\n${result.outcome.toUpperCase()}: ${result.message}`);
+      if (result.outcome === 'failed' && this.interactive && result.key && /STOP/.test(result.message)) {
+        printBlockers(this.ctx, result);
+        const again = await this.p.select(`\n${result.key} was stopped and rolled back (the attempt is kept on its -failed- branch). What next?`, [
+          { label: `Restart ${result.key} now (you give the reason; evidence of the stopped attempt is archived)`, value: true },
+          { label: 'Stop here (investigate first; later: sbu restart <phase> --reason "…")', value: false },
+        ], { default: 1 });
+        if (!again) break;
+        const reason = await this.p.text('  Reason for the restart (recorded in the report)', { validate: (v) => (v.trim().length >= 5 ? undefined : 'a short reason is required') });
+        await (await openEngine(c)).restartPhase(result.key, reason, this.ctx.decider());
+        this.say(`  ${result.key} reopened by ${this.ctx.decider()}`);
+        continue;
+      }
       if (result.outcome !== 'blocked' || !this.interactive) { printBlockers(this.ctx, result); break; }
       await c.approvals.reload();
       const pending = c.approvals.list({ status: 'pending' });
