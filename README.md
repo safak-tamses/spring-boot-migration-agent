@@ -12,7 +12,7 @@ The workflow follows `docs/runbook/spring-boot-upgrade-runbook.v2.1.md`: F0 (bas
 
 ## Install and verify
 
-Requires Node.js ≥ 22 (24 LTS recommended), Git, Maven (or `mvnw`) and the JDKs named in the policy.
+Requires Node.js ≥ 20.12 (22 or 24 LTS recommended), Git, Maven (or `mvnw`) and the JDKs named in the policy.
 
 ```sh
 npm ci            # or npm install

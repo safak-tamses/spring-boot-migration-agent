@@ -3,12 +3,18 @@
   "private": true,
   "version": "1.0.0",
   "description": "Deterministic Spring Boot upgrade agent: core engine, sbu CLI (with guided wizard) and VS Code extension.",
-  "workspaces": ["packages/core", "packages/cli", "packages/vscode"],
-  "engines": { "node": ">=22" },
+  "workspaces": [
+    "packages/core",
+    "packages/cli",
+    "packages/vscode"
+  ],
+  "engines": {
+    "node": ">=20.12"
+  },
   "scripts": {
     "embed": "node scripts/embed-runbook.mjs",
     "build": "npm run embed && tsc -b packages/core packages/cli packages/vscode && npm run bundle -w packages/vscode",
-    "test": "npm run build && node --test \"packages/core/dist/test/**/*.test.js\" \"packages/cli/dist/test/**/*.test.js\"",
+    "test": "npm run build && node scripts/run-tests.mjs",
     "verify": "npm test && node packages/cli/dist/src/bin/sbu.js verify-registry",
     "package:vscode": "npm run build && npm run package -w packages/vscode"
   },

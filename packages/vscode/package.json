@@ -6,69 +6,263 @@
   "publisher": "spring-upgrade",
   "private": true,
   "license": "UNLICENSED",
-  "engines": { "vscode": "^1.95.0" },
-  "categories": ["Other"],
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "categories": [
+    "Other"
+  ],
   "main": "./out/extension.js",
-  "activationEvents": ["workspaceContains:pom.xml", "workspaceContains:**/pom.xml"],
-  "capabilities": { "untrustedWorkspaces": { "supported": false, "description": "Runs Maven and Git in the workspace." } },
+  "activationEvents": [
+    "workspaceContains:pom.xml",
+    "workspaceContains:**/pom.xml"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "Runs Maven and Git in the workspace."
+    }
+  },
   "contributes": {
-    "viewsContainers": { "activitybar": [{ "id": "springUpgrade", "title": "Spring Upgrade", "icon": "media/icon.svg" }] },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "springUpgrade",
+          "title": "Spring Upgrade",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
     "views": {
       "springUpgrade": [
-        { "id": "springUpgrade.dashboard", "name": "Dashboard", "type": "webview" },
-        { "id": "springUpgrade.work", "name": "Work list" },
-        { "id": "springUpgrade.actions", "name": "Developer actions" },
-        { "id": "springUpgrade.approvals", "name": "Approvals" },
-        { "id": "springUpgrade.skills", "name": "Knowledge" }
+        {
+          "id": "springUpgrade.dashboard",
+          "name": "Dashboard",
+          "type": "webview"
+        },
+        {
+          "id": "springUpgrade.work",
+          "name": "Work list"
+        },
+        {
+          "id": "springUpgrade.actions",
+          "name": "Developer actions"
+        },
+        {
+          "id": "springUpgrade.approvals",
+          "name": "Approvals"
+        },
+        {
+          "id": "springUpgrade.skills",
+          "name": "Knowledge"
+        }
       ]
     },
     "commands": [
-      { "command": "sbu.wizard", "title": "Open guided wizard (terminal)", "category": "Spring Upgrade", "icon": "$(terminal)" },
-      { "command": "sbu.run", "title": "Run / resume", "category": "Spring Upgrade", "icon": "$(play)" },
-      { "command": "sbu.runNext", "title": "Run next step", "category": "Spring Upgrade", "icon": "$(debug-step-over)" },
-      { "command": "sbu.cancel", "title": "Pause / cancel", "category": "Spring Upgrade", "icon": "$(debug-stop)" },
-      { "command": "sbu.refresh", "title": "Refresh", "category": "Spring Upgrade", "icon": "$(refresh)" },
-      { "command": "sbu.selectTarget", "title": "Select target version", "category": "Spring Upgrade" },
-      { "command": "sbu.setInputs", "title": "Set inputs (base branch, CR, local startup)", "category": "Spring Upgrade" },
-      { "command": "sbu.openPolicy", "title": "Open policy", "category": "Spring Upgrade" },
-      { "command": "sbu.createPolicy", "title": "Create example policy", "category": "Spring Upgrade" },
-      { "command": "sbu.openReport", "title": "Open report", "category": "Spring Upgrade" },
-      { "command": "sbu.openTodo", "title": "Open todo", "category": "Spring Upgrade" },
-      { "command": "sbu.approve", "title": "Approve…", "category": "Spring Upgrade", "icon": "$(check)" },
-      { "command": "sbu.reject", "title": "Reject…", "category": "Spring Upgrade", "icon": "$(close)" },
-      { "command": "sbu.showApproval", "title": "Show approval details", "category": "Spring Upgrade" },
-      { "command": "sbu.restartPhase", "title": "Restart failed phase…", "category": "Spring Upgrade" },
-      { "command": "sbu.recover", "title": "Recover interrupted step…", "category": "Spring Upgrade" },
-      { "command": "sbu.knowledgeSync", "title": "Knowledge: sync Confluence", "category": "Spring Upgrade" },
-      { "command": "sbu.knowledgePropose", "title": "Knowledge: propose for approval", "category": "Spring Upgrade" },
-      { "command": "sbu.knowledgeLock", "title": "Knowledge: lock approved items", "category": "Spring Upgrade" },
-      { "command": "sbu.setConfluenceToken", "title": "Set Confluence token", "category": "Spring Upgrade" },
-      { "command": "sbu.setArtifactoryToken", "title": "Set Artifactory token", "category": "Spring Upgrade" },
-      { "command": "sbu.clearTokens", "title": "Clear stored tokens", "category": "Spring Upgrade" },
-      { "command": "sbu.selectModel", "title": "Select model tier", "category": "Spring Upgrade" }
+      {
+        "command": "sbu.wizard",
+        "title": "Open guided wizard (terminal)",
+        "category": "Spring Upgrade",
+        "icon": "$(terminal)"
+      },
+      {
+        "command": "sbu.run",
+        "title": "Run / resume",
+        "category": "Spring Upgrade",
+        "icon": "$(play)"
+      },
+      {
+        "command": "sbu.runNext",
+        "title": "Run next step",
+        "category": "Spring Upgrade",
+        "icon": "$(debug-step-over)"
+      },
+      {
+        "command": "sbu.cancel",
+        "title": "Pause / cancel",
+        "category": "Spring Upgrade",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "sbu.refresh",
+        "title": "Refresh",
+        "category": "Spring Upgrade",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "sbu.selectTarget",
+        "title": "Select target version",
+        "category": "Spring Upgrade"
+      },
+      {
+        "command": "sbu.setInputs",
+        "title": "Set inputs (base branch, CR, local startup)",
+        "category": "Spring Upgrade"
+      },
+      {
+        "command": "sbu.openPolicy",
+        "title": "Open policy",
+        "category": "Spring Upgrade"
+      },
+      {
+        "command": "sbu.createPolicy",
+        "title": "Create example policy",
+        "category": "Spring Upgrade"
+      },
+      {
+        "command": "sbu.openReport",
+        "title": "Open report",
+        "category": "Spring Upgrade"
+      },
+      {
+        "command": "sbu.openTodo",
+        "title": "Open todo",
+        "category": "Spring Upgrade"
+      },
+      {
+        "command": "sbu.approve",
+        "title": "Approve\u2026",
+        "category": "Spring Upgrade",
+        "icon": "$(check)"
+      },
+      {
+        "command": "sbu.reject",
+        "title": "Reject\u2026",
+        "category": "Spring Upgrade",
+        "icon": "$(close)"
+      },
+      {
+        "command": "sbu.showApproval",
+        "title": "Show approval details",
+        "category": "Spring Upgrade"
+      },
+      {
+        "command": "sbu.restartPhase",
+        "title": "Restart failed phase\u2026",
+        "category": "Spring Upgrade"
+      },
+      {
+        "command": "sbu.recover",
+        "title": "Recover interrupted step\u2026",
+        "category": "Spring Upgrade"
+      },
+      {
+        "command": "sbu.knowledgeSync",
+        "title": "Knowledge: sync Confluence",
+        "category": "Spring Upgrade"
+      },
+      {
+        "command": "sbu.knowledgePropose",
+        "title": "Knowledge: propose for approval",
+        "category": "Spring Upgrade"
+      },
+      {
+        "command": "sbu.knowledgeLock",
+        "title": "Knowledge: lock approved items",
+        "category": "Spring Upgrade"
+      },
+      {
+        "command": "sbu.setConfluenceToken",
+        "title": "Set Confluence token",
+        "category": "Spring Upgrade"
+      },
+      {
+        "command": "sbu.setArtifactoryToken",
+        "title": "Set Artifactory token",
+        "category": "Spring Upgrade"
+      },
+      {
+        "command": "sbu.clearTokens",
+        "title": "Clear stored tokens",
+        "category": "Spring Upgrade"
+      },
+      {
+        "command": "sbu.selectModel",
+        "title": "Select model tier",
+        "category": "Spring Upgrade"
+      }
     ],
     "menus": {
       "view/title": [
-        { "command": "sbu.wizard", "when": "view == springUpgrade.dashboard", "group": "navigation@0" },
-        { "command": "sbu.run", "when": "view == springUpgrade.dashboard", "group": "navigation@1" },
-        { "command": "sbu.runNext", "when": "view == springUpgrade.dashboard", "group": "navigation@2" },
-        { "command": "sbu.cancel", "when": "view == springUpgrade.dashboard", "group": "navigation@3" },
-        { "command": "sbu.refresh", "when": "view == springUpgrade.dashboard", "group": "navigation@4" }
+        {
+          "command": "sbu.wizard",
+          "when": "view == springUpgrade.dashboard",
+          "group": "navigation@0"
+        },
+        {
+          "command": "sbu.run",
+          "when": "view == springUpgrade.dashboard",
+          "group": "navigation@1"
+        },
+        {
+          "command": "sbu.runNext",
+          "when": "view == springUpgrade.dashboard",
+          "group": "navigation@2"
+        },
+        {
+          "command": "sbu.cancel",
+          "when": "view == springUpgrade.dashboard",
+          "group": "navigation@3"
+        },
+        {
+          "command": "sbu.refresh",
+          "when": "view == springUpgrade.dashboard",
+          "group": "navigation@4"
+        }
       ],
       "view/item/context": [
-        { "command": "sbu.approve", "when": "view == springUpgrade.approvals && viewItem == pending", "group": "inline@1" },
-        { "command": "sbu.reject", "when": "view == springUpgrade.approvals && viewItem == pending", "group": "inline@2" }
+        {
+          "command": "sbu.approve",
+          "when": "view == springUpgrade.approvals && viewItem == pending",
+          "group": "inline@1"
+        },
+        {
+          "command": "sbu.reject",
+          "when": "view == springUpgrade.approvals && viewItem == pending",
+          "group": "inline@2"
+        }
       ]
     },
     "configuration": {
       "title": "Spring Upgrade",
       "properties": {
-        "sbu.policyPath": { "type": "string", "default": "", "description": "Policy file (relative to the workspace). Empty: policy.yaml, .spring-upgrade/policy.yaml or the managed .spring-upgrade/policy/policy.yaml." },
-        "sbu.knowledgeDirs": { "type": "array", "items": { "type": "string" }, "default": [], "description": "Knowledge directories (default: knowledge, .spring-upgrade/knowledge, Confluence cache)." },
-        "sbu.modelSource": { "type": "string", "enum": ["policy", "vscode"], "default": "policy", "description": "policy: provider from policy + environment keys. vscode: VS Code language models (still filtered by policy allowedModels)." },
-        "sbu.modelSmall": { "type": "string", "default": "", "description": "Small model tier (must be allowed by policy)." },
-        "sbu.modelDefault": { "type": "string", "default": "", "description": "Default model tier (must be allowed by policy)." },
-        "sbu.decider": { "type": "string", "default": "", "description": "Identity recorded for approvals (default: OS user)." }
+        "sbu.policyPath": {
+          "type": "string",
+          "default": "",
+          "description": "Policy file (relative to the workspace). Empty: policy.yaml, .spring-upgrade/policy.yaml or the managed .spring-upgrade/policy/policy.yaml."
+        },
+        "sbu.knowledgeDirs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Knowledge directories (default: knowledge, .spring-upgrade/knowledge, Confluence cache)."
+        },
+        "sbu.modelSource": {
+          "type": "string",
+          "enum": [
+            "policy",
+            "vscode"
+          ],
+          "default": "policy",
+          "description": "policy: provider from policy + environment keys. vscode: VS Code language models (still filtered by policy allowedModels)."
+        },
+        "sbu.modelSmall": {
+          "type": "string",
+          "default": "",
+          "description": "Small model tier (must be allowed by policy)."
+        },
+        "sbu.modelDefault": {
+          "type": "string",
+          "default": "",
+          "description": "Default model tier (must be allowed by policy)."
+        },
+        "sbu.decider": {
+          "type": "string",
+          "default": "",
+          "description": "Identity recorded for approvals (default: OS user)."
+        }
       }
     },
     "chatParticipants": [
@@ -79,22 +273,53 @@
         "description": "Read-only questions about the upgrade state",
         "isSticky": false,
         "commands": [
-          { "name": "status", "description": "Upgrade status and next step" },
-          { "name": "todo", "description": "Work list" },
-          { "name": "actions", "description": "Developer actions" },
-          { "name": "whyBlocked", "description": "Why is the run blocked?" },
-          { "name": "explain", "description": "Explain the report" },
-          { "name": "guide", "description": "Guidance for an action" },
-          { "name": "cost", "description": "Model usage and cost" },
-          { "name": "versions", "description": "Policy pins vs catalog" }
+          {
+            "name": "status",
+            "description": "Upgrade status and next step"
+          },
+          {
+            "name": "todo",
+            "description": "Work list"
+          },
+          {
+            "name": "actions",
+            "description": "Developer actions"
+          },
+          {
+            "name": "whyBlocked",
+            "description": "Why is the run blocked?"
+          },
+          {
+            "name": "explain",
+            "description": "Explain the report"
+          },
+          {
+            "name": "guide",
+            "description": "Guidance for an action"
+          },
+          {
+            "name": "cost",
+            "description": "Model usage and cost"
+          },
+          {
+            "name": "versions",
+            "description": "Policy pins vs catalog"
+          }
         ]
       }
     ]
   },
   "scripts": {
     "bundle": "node build.mjs",
-    "package": "npx --yes @vscode/vsce package --no-dependencies --allow-missing-repository"
+    "package": "vsce package --no-dependencies --allow-missing-repository"
   },
-  "dependencies": { "@spring-upgrade/core": "1.0.0", "@spring-upgrade/cli": "1.0.0" },
-  "devDependencies": { "@types/vscode": "^1.95.0", "esbuild": "^0.24.0" }
+  "dependencies": {
+    "@spring-upgrade/core": "1.0.0",
+    "@spring-upgrade/cli": "1.0.0"
+  },
+  "devDependencies": {
+    "@types/vscode": "^1.95.0",
+    "esbuild": "^0.24.0",
+    "@vscode/vsce": "3.9.2"
+  }
 }

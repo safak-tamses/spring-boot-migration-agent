@@ -6,9 +6,19 @@
   "main": "dist/src/index.js",
   "types": "dist/src/index.d.ts",
   "exports": {
-    ".": { "types": "./dist/src/index.d.ts", "default": "./dist/src/index.js" },
-    "./node": { "types": "./dist/src/node/index.d.ts", "default": "./dist/src/node/index.js" }
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    },
+    "./node": {
+      "types": "./dist/src/node/index.d.ts",
+      "default": "./dist/src/node/index.js"
+    }
   },
-  "engines": { "node": ">=22" },
-  "dependencies": { "yaml": "^2.6.1" }
+  "engines": {
+    "node": ">=20.12"
+  },
+  "dependencies": {
+    "yaml": "^2.6.1"
+  }
 }
