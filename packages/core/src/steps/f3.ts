@@ -4,8 +4,8 @@ import { planChecklistRules } from './checklist-rules.js';
 import { sha256 } from '../util/hash.js';
 import type { StepExecutor } from './context.js';
 import { awaitApproval, failed, lifecycleOutcome, needJump, passed, repo, runLifecycle, savePom } from './common.js';
-import { analyzePatch, patchesEqual } from './patch.js';
-import { PATCH, rewriteDryRun, rewriteRun } from './rewrite.js';
+import { analyzePatch } from './patch.js';
+import { PATCH, compareRewrite, rewriteDryRun, rewriteRun } from './rewrite.js';
 import { setBootVersion } from './f1.js';
 
 const rw = (a: Record<string, unknown>) => ({ plugin: String(a.plugin), recipe: String(a.recipe), artifacts: a.artifacts as string[], jdk: a.jdk as number });
@@ -52,7 +52,7 @@ const F3_4: StepExecutor = {
     const res = await rewriteRun(ctx, rw(ctx.args));
     if (!res.ok) return failed(`OpenRewrite run of ${ctx.args.recipe} failed`, { log: res.log });
     await ctx.fs.remove(PATCH);
-    const cmp = patchesEqual(dry, res.diff, ctx.policy.policy.gateContract?.normalizeLineEndings !== false);
+    const cmp = await compareRewrite(ctx, dry, res.diff);
     await ctx.artifact('run.patch', res.diff);
     await ctx.artifact('rewrite-run.json', { recipe: ctx.args.recipe, patchEqual: cmp.equal, ...cmp });
     return passed(`recipe applied; dry-run ${cmp.equal ? 'matches' : 'DIFFERS FROM'} run`, { patchEqual: cmp.equal, ...cmp }, { commitKind: 'automation' });

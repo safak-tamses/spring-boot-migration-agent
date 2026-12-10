@@ -260,3 +260,40 @@ test('knowledge bound after the plan lock (slots needed before F3/F6/F7/F8) is n
   const e = await open();
   assert.deepEqual(await e.staleness((await e.plan())!), ['approved knowledge changed']);
 });
+
+test('an F3.4 result compared by patch text only is re-checked by content when the phase resumes (no STOP for alignment-only differences)', async () => {
+  const root = setup();
+  const BASE = '<deps>\n  <dependency>\n    <a>1</a>\n  </dependency>\n  <dependency>\n    <a>2</a>\n  </dependency>\n</deps>\n';
+  const AFTER = BASE.replace('  <dependency>\n    <a>2</a>', '  <dependency>\n    <a>new</a>\n  </dependency>\n  <dependency>\n    <a>2</a>');
+  const DRY = 'diff --git a/deps.xml b/deps.xml\n--- a/deps.xml\n+++ b/deps.xml\n@@ -1,7 +1,10 @@ Recipe\n <deps>\n   <dependency>\n     <a>1</a>\n+  </dependency>\n+  <dependency>\n+    <a>new</a>\n   </dependency>\n   <dependency>\n     <a>2</a>\n   </dependency>\n';
+  writeFileSync(path.join(root, 'deps.xml'), BASE);
+  execFileSync('git', ['add', '-A'], { cwd: root });
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'deps'], { cwd: root });
+  const ex = stubs().map((e) => {
+    if (e.id === 'F3.1') return { id: e.id, async run(ctx: Parameters<StepExecutor['run']>[0]) { await ctx.artifact('rewrite.patch', DRY); await ctx.artifact('rewrite-dryrun.json', {}); return { status: 'Passed' as const, summary: 'dry-run' }; } };
+    if (e.id === 'F3.4') return { id: e.id, async run(ctx: Parameters<StepExecutor['run']>[0]) { await ctx.fs.write('deps.xml', AFTER); await ctx.artifact('run.patch', ''); await ctx.artifact('rewrite-run.json', {}); return { status: 'Passed' as const, summary: 'applied', data: { patchEqual: false, differing: ['deps.xml'] }, commitKind: 'automation' as const }; } };
+    return e;
+  });
+  const evaluators = Object.fromEntries(Object.keys(GATE_EVALUATORS).map((id) => [id, id === 'G3.1' ? GATE_EVALUATORS[id]! : (): GateResult => ({ id, status: 'Pass', rationale: 'ok' })]));
+  const open = async () => Engine.open(await composeServices({ repoRoot: root, cwd: root, processRunner: new Runner(), env: {} }), { executors: ex, evaluators });
+  const { ApprovalStore } = await import('../src/approvals.js');
+  const { NodeFileSystem } = await import('../src/util/fs.js');
+  const { KnowledgeSession } = await import('../src/knowledge/session.js');
+  const fs = new NodeFileSystem(root);
+  const slot = (id: string, json: string) => `<!-- slot: ${id} -->\n\`\`\`json\n${json}\n\`\`\`\n`;
+  await fs.write('.spring-upgrade/knowledge/k.md', [slot('PRECHECKS', '{"items":[]}'), slot('TOOLING_APPROVAL', '{"approvedBy":"sec"}'), slot('SMOKE_SUITE', '{"tests":["A"]}'), slot('ENV_ORDER', '{"environments":["dev"]}'), slot('DOCS', '{"tasks":[]}')].join('\n'));
+  const store = await ApprovalStore.open(fs);
+  const ks = new KnowledgeSession(fs, store, ['.spring-upgrade/knowledge']);
+  for (const id of await ks.propose()) await store.decide(id, 'approved', { by: 't' });
+  await ks.lock();
+  let r = await (await open()).run();
+  assert.equal(r.outcome, 'blocked', r.message);
+  assert.match(r.message, /G3\.1/);
+  r = await (await open()).run();
+  assert.equal(r.outcome, 'complete', r.message);
+  const e = await open();
+  assert.equal(e.state.phases['J1/F3']!.gateAttempts.length, 2);
+  const res = JSON.parse(readFileSync(path.join(root, '.spring-upgrade/evidence/J1/F3/F3.4/result.json'), 'utf8'));
+  assert.equal(res.data.method, 'content');
+  assert.equal(res.data.patchEqual, true);
+});

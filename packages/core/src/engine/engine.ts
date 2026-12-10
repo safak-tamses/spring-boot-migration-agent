@@ -22,6 +22,7 @@ import { shortId } from '../util/hash.js';
 import { commitMessage } from './git.js';
 import { EvidenceStore } from './evidence.js';
 import { LOCK_FILES, PATHS, RUNTIME_DIR, evidenceDir, phaseSequence } from './paths.js';
+import { compareByContent } from '../steps/patch-content.js';
 import { StateStore } from './state.js';
 import type { DeveloperAction, EngineEvent, GateResult, PhaseState, RunResult, RunUntil, StepOutcome, StepResult } from './types.js';
 
@@ -58,6 +59,26 @@ export class Engine {
   get approvals(): ApprovalStore { return this.s.approvals; }
 
   async plan(): Promise<UpgradePlan | undefined> { return this.s.fs.readJson<UpgradePlan>(PATHS.planLock); }
+
+  /**
+   * Runs recorded before the content comparison existed compared dry-run and run by patch text only, which reports
+   * differently aligned but identical edits as different. Re-check such an F3.4 result by content, from the
+   * recorded dry-run patch and the F3.4 automation commit (nothing is re-run or changed in the project).
+   */
+  private async recompareRewrite(key: string): Promise<void> {
+    const r = await this.s.evidence.result(key, 'F3.4');
+    const d = r?.data as { patchEqual?: boolean; method?: string } | undefined;
+    if (!r || r.status !== 'Passed' || !r.commit || !d || d.patchEqual !== false || d.method === 'content') return;
+    const dry = await this.s.fs.readOptional(`${this.s.evidence.dir(key, 'F3.1')}/rewrite.patch`);
+    if (dry === undefined) return;
+    const names = await this.s.exec.run('git', ['diff', '--name-only', `${r.commit}^`, r.commit, '--', '.', `:(exclude,glob)${RUNTIME_DIR}/**`], { cwd: this.s.fs.root });
+    if (names.code !== 0) return;
+    const show = async (f: string) => { const x = await this.s.exec.run('git', ['show', `${r.commit}:${f}`], { cwd: this.s.fs.root }); return x.code === 0 ? x.stdout : undefined; };
+    const cmp = await compareByContent(this.s.exec, this.s.fs.root, dry, `${r.commit}^`, show, names.stdout.split(/\r?\n/).filter(Boolean), this.s.policy.policy.gateContract?.normalizeLineEndings !== false);
+    const data = { ...d, ...cmp, patchEqual: cmp.equal, recomparedAt: this.s.now().toISOString() };
+    await this.s.evidence.writeResult({ ...r, data, summary: `recipe applied; dry-run ${cmp.equal ? 'matches' : 'DIFFERS FROM'} run (content comparison)` });
+    await this.s.evidence.writeArtifact(key, 'F3.4', 'rewrite-run.json', data);
+  }
 
   /** Reasons the locked plan no longer matches its inputs (runbook/policy/knowledge/engine). */
   async staleness(plan: UpgradePlan): Promise<string[]> {
@@ -269,6 +290,7 @@ export class Engine {
     const dirty = await git.dirty();
     const interrupted = Object.values(ps.steps).filter((s) => s.status === 'Running' || s.status === 'Cancelled');
     if (ps.status === 'Fixing') {
+      await this.recompareRewrite(key);
       if (dirty.length) {
         const sha = await git.commit('all', commitMessage(key, undefined, 'manual', `developer fix after gate failure (${dirty.length} file(s))`));
         if (sha) this.emit({ type: 'commit', key, sha, kind: 'manual', message: 'developer fix after gate failure' });
