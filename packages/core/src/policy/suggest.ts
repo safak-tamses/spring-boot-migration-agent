@@ -266,7 +266,12 @@ export async function suggestEntLibPins(policy: Policy, rootPom: PomFile, curren
   const groups = policy.enterprise?.groups?.length ? policy.enterprise.groups : [parent.groupId.split('.').slice(0, 2).join('.')];
   const pick = (versions: string[], minor: string) => {
     const inMinor = versions.filter((v) => v.startsWith(`${minor}.`));
-    return latestOf(inMinor.filter(isRelease)) ?? (allowSnap ? latestOf(inMinor) : undefined);
+    // Corporate versions usually follow the Boot version (3.5.16, 3.5.16-SNAPSHOT, 3.5.16-LIV-3): prefer the ones
+    // built for the policy's exact Boot pin over the newest version of the minor.
+    const pin = policy.boot.pins[minor];
+    const aligned = pin && !isPlaceholder(pin) ? inMinor.filter((v) => v === pin || v.startsWith(`${pin}-`)) : [];
+    const pool = aligned.length ? aligned : inMinor;
+    return latestOf(pool.filter(isRelease)) ?? (allowSnap ? latestOf(pool) : undefined);
   };
   const res: EntLibPinsSuggestion = { content: { parent: { ga: ga(parent), pins: parent.version ? { [curMinor]: parent.version } : {} }, libraries: {} }, sources: [], unresolved: [] };
   const pv = await versionsOf(l, ga(parent));

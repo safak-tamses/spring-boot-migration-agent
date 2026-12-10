@@ -42,6 +42,7 @@ export class GitOps {
   }
 
   async checkout(branch: string): Promise<void> { await this.git(['checkout', '-q', branch]); }
+  async renameBranch(from: string, to: string): Promise<void> { await this.git(['branch', '-m', from, to]); }
   async createBranch(name: string, from: string): Promise<void> { await this.git(['checkout', '-q', '-b', name, from]); }
   async branchAt(name: string, sha: string): Promise<void> { await this.git(['branch', '-f', name, sha]); }
 

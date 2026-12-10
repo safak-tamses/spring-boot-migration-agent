@@ -90,3 +90,14 @@ export async function cmdRecover(ctx: CliContext): Promise<number> {
   ctx.print(`discarded ${discarded.length} path(s): ${discarded.join(', ') || 'none'}`);
   return 0;
 }
+
+export async function cmdStartOver(ctx: CliContext): Promise<number> {
+  const reason = typeof ctx.opts.reason === 'string' ? ctx.opts.reason : '';
+  if (reason.trim().length < 5) throw new SbuError('USAGE', 'usage: sbu start-over --reason "<why>" [--yes]');
+  const engine = await openEngine(await ctx.core());
+  const ok = ctx.opts.yes || (ctx.io.interactive && ctx.io.confirm ? await ctx.io.confirm(`Start the upgrade over from F0? The work branch ${engine.state.workBranch ?? '-'} is kept as -abandoned-N and run evidence is archived.`) : false);
+  if (!ok) { ctx.io.err('start-over needs confirmation (interactive prompt or --yes); nothing changed'); return 1; }
+  const r = await engine.startOver(reason, ctx.decider());
+  ctx.print(`started over: ${r.abandonedBranch ? `work branch kept as ${r.abandonedBranch}; ` : ''}evidence archived in ${r.archive}. Run sbu run (or sbu wizard) to begin at F0.`);
+  return 0;
+}

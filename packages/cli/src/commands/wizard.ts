@@ -612,11 +612,18 @@ class Wizard {
       this.say(`\n${result.outcome.toUpperCase()}: ${result.message}`);
       if (result.outcome === 'failed' && this.interactive && result.key && /STOP/.test(result.message)) {
         printBlockers(this.ctx, result);
-        const again = await this.p.select(`\n${result.key} was stopped and rolled back (the attempt is kept on its -failed- branch). What next?`, [
+        const again = await this.p.select<boolean | 'over'>(`\n${result.key} was stopped and rolled back (the attempt is kept on its -failed- branch). What next?`, [
           { label: `Restart ${result.key} now (you give the reason; evidence of the stopped attempt is archived)`, value: true },
+          { label: 'Start the whole upgrade over from F0 instead (after correcting policy/knowledge)', value: 'over' as const },
           { label: 'Stop here (investigate first; later: sbu restart <phase> --reason "…")', value: false },
-        ], { default: 1 });
+        ], { default: 2 });
         if (!again) break;
+        if (again === 'over') {
+          const why = await this.p.text('  Reason for starting over (recorded)', { validate: (v) => (v.trim().length >= 5 ? undefined : 'a short reason is required') });
+          const r = await (await openEngine(c)).startOver(why, this.ctx.decider());
+          this.say(`  started over${r.abandonedBranch ? `; previous attempt kept on ${r.abandonedBranch}` : ''}`);
+          continue;
+        }
         const reason = await this.p.text('  Reason for the restart (recorded in the report)', { validate: (v) => (v.trim().length >= 5 ? undefined : 'a short reason is required') });
         await (await openEngine(c)).restartPhase(result.key, reason, this.ctx.decider());
         this.say(`  ${result.key} reopened by ${this.ctx.decider()}`);
@@ -637,11 +644,20 @@ class Wizard {
       const needDrafts = /knowledge slot|slot is not bound|Bind [A-Z_]+/.test(blockedText) && missingSlots.length > 0;
       if (needDrafts) choices.push({ label: `Draft the missing knowledge (${missingSlots.join(', ')}) from Confluence/policy/project for your approval`, value: 'drafts' });
       if (approvedUnlocked.length) choices.push({ label: `Lock ${approvedUnlocked.length} approved knowledge item(s) (sbu knowledge lock)${c.fs.exists(PATHS.planLock) ? ' (new slots are fine; changing knowledge the plan was locked with makes it stale)' : ''}`, value: 'lock' });
+      const st = c.fs.exists(PATHS.planLock) ? (await openEngine(c)).state : undefined;
+      if (st?.workBranch) choices.push({ label: 'Start the whole upgrade over from F0 (after correcting policy/knowledge; this work branch is kept as -abandoned-)', value: 'startover' });
       choices.push({ label: 'I fixed something outside the wizard — run again', value: 'rerun' });
       choices.push({ label: 'Stop here (resume later with sbu run or sbu wizard)', value: 'stop' });
       printBlockers(this.ctx, result);
       const action = await this.p.select('\nWhat next?', choices, { default: choices.length - 1 });
       if (action === 'stop') break;
+      if (action === 'startover') {
+        const reason = await this.p.text('  Reason for starting over (recorded)', { validate: (v) => (v.trim().length >= 5 ? undefined : 'a short reason is required') });
+        if (!(await this.p.confirm('  Start over from F0 now? Nothing is deleted: the work branch and evidence are archived.', { default: false }))) continue;
+        const r = await (await openEngine(c)).startOver(reason, this.ctx.decider());
+        this.say(`  started over${r.abandonedBranch ? `; previous attempt kept on ${r.abandonedBranch}` : ''}; evidence in ${r.archive}`);
+        continue;
+      }
       if (action === 'recover') {
         const dirty = await c.git.dirty();
         this.say(`  files with unfinished changes:\n${dirty.map((f) => `    ${f}`).join('\n') || '    (none)'}`);

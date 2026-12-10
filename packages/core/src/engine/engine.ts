@@ -1,4 +1,5 @@
 import type { ApprovalStore } from '../approvals.js';
+import * as path from 'node:path';
 import { BlockedError, CancelledError, SbuError, errorMessage } from '../errors.js';
 import { GATE_EVALUATORS, type GateEvaluator } from '../gates/index.js';
 import type { GateFacts, PomSnapshot, StepFact } from '../gates/facts.js';
@@ -552,6 +553,49 @@ export class Engine {
     const fresh = this.store.phase(planned);
     fresh.restarts = restarts;
     await this.store.save();
+  }
+
+  /**
+   * Start the whole upgrade over from F0 (for example after correcting knowledge or policy the plan was locked with).
+   * Nothing is deleted: the work branch is renamed to <work>-abandoned-N, run evidence, state, locks and run
+   * approvals move to .spring-upgrade/archive/start-over-N; knowledge, its approvals, policy and inputs stay.
+   */
+  async startOver(reason: string, by: string): Promise<{ abandonedBranch?: string; archive: string }> {
+    if (reason.trim().length < 5) throw new SbuError('INPUT_INVALID', 'a reason is required to start over');
+    const git = this.s.git;
+    const dirty = await git.dirty();
+    if (dirty.length) throw new SbuError('STATE', `commit or discard local changes first (${dirty.slice(0, 5).join(', ')})`);
+    const n = ((await this.s.fs.readJson<{ at: string }[]>(`${RUNTIME_DIR}/start-over.json`)) ?? []).length + 1;
+    const archive = `${PATHS.archive}/start-over-${n}`;
+    let abandonedBranch: string | undefined;
+    const work = this.state.workBranch;
+    if (work && (await git.branchExists(work))) {
+      const base = this.state.baseBranch;
+      if (!base || !(await git.branchExists(base))) throw new SbuError('STATE', `base branch ${base ?? '?'} not found; check it out yourself, then start over`);
+      if ((await git.currentBranch()) === work) {
+        // Runtime files committed on the work branch (locks, knowledge, approvals) disappear when the base branch is
+        // checked out; keep a copy and put back whatever the checkout removed.
+        const { promises: p } = await import('node:fs');
+        const root = this.s.fs.abs(RUNTIME_DIR);
+        const files = this.s.fs.exists(RUNTIME_DIR) ? (await p.readdir(root, { recursive: true, withFileTypes: true })).filter((d) => d.isFile()).map((d) => path.join(d.parentPath, d.name)) : [];
+        const saved = new Map<string, Buffer>();
+        for (const f of files) saved.set(f, await p.readFile(f));
+        await git.checkout(base);
+        for (const [f, buf] of saved) { try { await p.access(f); } catch { await p.mkdir(path.dirname(f), { recursive: true }); await p.writeFile(f, buf); } }
+      }
+      abandonedBranch = `${work}-abandoned-${n}`;
+      await git.renameBranch(work, abandonedBranch);
+    }
+    const { promises } = await import('node:fs');
+    await promises.mkdir(this.s.fs.abs(archive), { recursive: true });
+    const move = async (rel: string) => { if (this.s.fs.exists(rel)) await promises.rename(this.s.fs.abs(rel), this.s.fs.abs(`${archive}/${rel.split('/').pop()}`)); };
+    for (const rel of [`${RUNTIME_DIR}/evidence`, PATHS.state, PATHS.planLock, PATHS.inputs, PATHS.policyLock, PATHS.reportJson, PATHS.reportMd]) await move(rel);
+    if (this.s.fs.exists(PATHS.approvals)) await promises.copyFile(this.s.fs.abs(PATHS.approvals), this.s.fs.abs(`${archive}/approvals.json`));
+    await this.s.approvals.archive('J');
+    const log = [...((await this.s.fs.readJson<unknown[]>(`${RUNTIME_DIR}/start-over.json`)) ?? []), { at: this.s.now().toISOString(), by, reason, abandonedBranch, archive }];
+    await this.s.fs.writeJson(`${RUNTIME_DIR}/start-over.json`, log);
+    this.store.state = { version: 1, phases: {}, updatedAt: this.s.now().toISOString() } as never;
+    return { abandonedBranch, archive };
   }
 
   /** Discard uncommitted changes of an interrupted mutating step on the work branch (caller must confirm). */

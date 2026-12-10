@@ -15,6 +15,7 @@ import { awaitApproval, awaitApprovals, failed, lifecycleOutcome, needInputs, pa
 import { lifecycleEvidence } from './maven.js';
 import { logSignatures } from '../node/app.js';
 import { startApp } from './runtime.js';
+import { bootVersionOfParent } from './parent-boot.js';
 
 import { measureEnvironment, parseJavaRelease } from './env.js';
 export { parseJavaRelease };
@@ -206,8 +207,22 @@ const F0_8: StepExecutor = {
       await resolvePin(`${BOOT_BOM}:${j.toPin}:pom`, inputs.java.current);
       if (j.cloud) await resolvePin(`${CLOUD_BOM}:${j.cloud.version}:pom`, inputs.java.current);
     }
+    // Enterprise parent: the approved parent pin of every jump must bring exactly the policy Boot pin,
+    // otherwise F4 would align the project to another Boot version and G4.3 would fail late.
+    const corporate: { jump: string; parent: string; pin: string; boot?: string; chain: string[] }[] = [];
+    const ent = inputs.boot.source === 'enterprise-parent' ? ctx.knowledge.get<{ parent?: { ga: string; pins?: Record<string, string> } }>('ENT_LIB_PINS') : undefined;
+    if (ent?.parent?.ga) {
+      for (const j of plan.jumps) {
+        const pin = ent.parent.pins?.[j.to];
+        if (!pin) { problems.push(`ENT_LIB_PINS has no ${ent.parent.ga} version for Boot ${j.to}`); continue; }
+        const r = await bootVersionOfParent(ctx, ent.parent.ga, pin, inputs.java.current);
+        corporate.push({ jump: j.key, parent: ent.parent.ga, pin, boot: r.boot, chain: r.chain });
+        if (r.error) problems.push(`enterprise parent ${ent.parent.ga}:${pin}: ${r.error}`);
+        else if (r.boot !== j.toPin) problems.push(`enterprise parent ${ent.parent.ga}:${pin} (ENT_LIB_PINS ${j.to}) brings Spring Boot ${r.boot}, but the policy pin for ${j.to} is ${j.toPin}: align ENT_LIB_PINS or boot.pins.${j.to}`);
+      }
+    }
     await ctx.artifact('upgrade-plan.json', plan);
-    await ctx.artifact('pin-resolution.json', { discovered, pins });
+    await ctx.artifact('pin-resolution.json', { discovered, pins, corporate });
     if (problems.length) return { status: 'Blocked', summary: `plan validation failed: ${problems.join('; ')}`, data: { problems }, actions: problems.map((p) => ({ title: p, reason: 'F0.8 recipe/pin validation', owner: 'developer', instruction: 'Fix the policy pin/recipe or repository access, then sbu run', verification: 'F0.8 resolves recipes and pins', blocking: true })) };
     const summary = plan.jumps.map((j) => `${j.id} ${j.key} (Boot ${j.toPin}, Java ${j.java.before}→${j.java.after}${j.cloud ? `, Cloud ${j.cloud.version}` : ''})`).join('; ');
     const { outcome } = await awaitApproval(ctx, { kind: 'plan', ref: `${ctx.key}/F0.8`, fingerprint: plan.planHash, title: `Approve upgrade plan ${plan.current.version} → ${plan.target.pin}: ${summary}`, details: `planHash ${plan.planHash}\nwarnings: ${plan.slots.warnings.join('; ') || 'none'}` }, { planHash: plan.planHash, jumps: plan.jumps.length });

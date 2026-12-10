@@ -297,3 +297,38 @@ test('an F3.4 result compared by patch text only is re-checked by content when t
   assert.equal(res.data.method, 'content');
   assert.equal(res.data.patchEqual, true);
 });
+
+test('start over: work branch kept as -abandoned-1, run evidence archived, knowledge approvals kept, F0 runs again', async () => {
+  const root = setup();
+  const evaluators = Object.fromEntries(Object.keys(GATE_EVALUATORS).map((id) => [id, (): GateResult => ({ id, status: 'Pass', rationale: 'ok' })]));
+  const open = async () => Engine.open(await composeServices({ repoRoot: root, cwd: root, processRunner: new Runner(), env: {} }), { executors: stubs(), evaluators });
+  const { ApprovalStore } = await import('../src/approvals.js');
+  const { NodeFileSystem } = await import('../src/util/fs.js');
+  const { KnowledgeSession } = await import('../src/knowledge/session.js');
+  const fs = new NodeFileSystem(root);
+  const slot = (id: string, json: string) => `<!-- slot: ${id} -->\n\`\`\`json\n${json}\n\`\`\`\n`;
+  await fs.write('.spring-upgrade/knowledge/k.md', slot('PRECHECKS', '{"items":[]}'));
+  const store = await ApprovalStore.open(fs);
+  const ks = new KnowledgeSession(fs, store, ['.spring-upgrade/knowledge']);
+  for (const id of await ks.propose()) await store.decide(id, 'approved', { by: 't' });
+  await ks.lock();
+  let r = await (await open()).run();
+  assert.equal(r.outcome, 'blocked', r.message);
+  assert.match(r.message, /TOOLING_APPROVAL/);
+  const e = await open();
+  await assert.rejects(e.startOver('', 'me'), /reason/);
+  const res = await e.startOver('ENT_LIB_PINS corrected', 'me');
+  assert.equal(res.abandonedBranch, 'upgrade/test-abandoned-1');
+  const branches = execFileSync('git', ['branch', '--format=%(refname:short)'], { cwd: root }).toString();
+  assert.match(branches, /upgrade\/test-abandoned-1/);
+  assert.doesNotMatch(branches, /^upgrade\/test$/m);
+  assert.equal(execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: root }).toString().trim(), 'main');
+  assert.ok(existsSync(path.join(root, res.archive, 'state.json')));
+  assert.ok(!existsSync(path.join(root, PATHS.planLock)));
+  const approvals = JSON.parse(readFileSync(path.join(root, PATHS.approvals), 'utf8')).approvals as { kind: string }[];
+  assert.ok(approvals.length > 0 && approvals.every((a) => a.kind === 'knowledge'), 'only knowledge approvals remain');
+  r = await (await open()).run();
+  assert.equal(r.outcome, 'blocked', r.message);
+  assert.match(r.message, /TOOLING_APPROVAL/, 'F0 and F1 ran again and reached the same point');
+  assert.equal((await open()).state.workBranch, 'upgrade/test');
+});

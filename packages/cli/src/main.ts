@@ -4,7 +4,7 @@ import type { CliIo } from './io.js';
 import { createContext, GLOBAL_OPTIONS, type CliContext, type CliDeps } from './runtime.js';
 import { cmdInit, cmdInputs, cmdTarget, cmdTargets } from './commands/setup.js';
 import { cmdKnowledge } from './commands/knowledge.js';
-import { cmdRecover, cmdRestart, cmdRun, cmdStatus } from './commands/run.js';
+import { cmdRecover, cmdStartOver, cmdRestart, cmdRun, cmdStatus } from './commands/run.js';
 import { cmdActions, cmdApprovals, cmdApprove, cmdCost, cmdExplain, cmdGuide, cmdModels, cmdReport, cmdTodo, cmdVerifyRegistry, cmdVersions } from './commands/info.js';
 import { cmdWizard } from './commands/wizard.js';
 
@@ -34,6 +34,7 @@ export const COMMANDS: Command[] = [
   { name: 'cost', usage: 'sbu cost', summary: 'model token usage and estimated cost', options: [], run: cmdCost },
   { name: 'restart', usage: 'sbu restart <J#/F#> --reason "<why>"', summary: 'reopen a Failed (STOPped) phase', options: [s('reason', 'restart reason', 'text')], run: cmdRestart },
   { name: 'recover', usage: 'sbu recover [--yes]', summary: 'discard uncommitted changes of an interrupted step (confirmation required)', options: [], run: cmdRecover },
+  { name: 'start-over', usage: 'sbu start-over --reason "<why>" [--yes]', summary: 'start the upgrade again from F0 (work branch kept as -abandoned-N, evidence archived; knowledge and policy stay)', options: [], run: cmdStartOver },
   { name: 'verify-registry', usage: 'sbu verify-registry', summary: 'check runbook/registry/executor/evaluator parity', options: [], run: cmdVerifyRegistry },
 ];
 
