@@ -46,13 +46,13 @@ export async function inspectProject(c: Composed): Promise<{ repo: RepoFiles; cu
   return { repo, current, usesCloud };
 }
 
-export async function loadTargets(c: Composed, opts: { refresh?: boolean; save?: boolean; signal?: AbortSignal; declaredCurrent?: string } = {}): Promise<{ current: CurrentBoot; options: TargetOption[]; usesCloud: boolean; warnings: string[]; catalog: VersionCatalog }> {
+export async function loadTargets(c: Composed, opts: { refresh?: boolean; save?: boolean; signal?: AbortSignal; declaredCurrent?: string; currentOverride?: string } = {}): Promise<{ current: CurrentBoot; options: TargetOption[]; usesCloud: boolean; warnings: string[]; catalog: VersionCatalog }> {
   const { current, usesCloud } = await inspectProject(c);
   const ui = await readUserInputs(c.fs);
   const { catalog, warning } = await bootCatalog(c, opts);
-  const version = current.version ?? opts.declaredCurrent ?? ui.declaredCurrentBoot;
+  const version = opts.currentOverride ?? current.version ?? opts.declaredCurrent ?? ui.declaredCurrentBoot;
   const options = await targetOptions(c.policy.policy, version, catalog, { usesCloud, signal: opts.signal });
-  return { current, options, usesCloud, catalog, warnings: [warning, current.reason && !current.version ? `current Boot: ${current.reason}` : undefined].filter(Boolean) as string[] };
+  return { current, options, usesCloud, catalog, warnings: [warning, current.reason && !current.version && !opts.currentOverride ? `current Boot: ${current.reason}` : undefined].filter(Boolean) as string[] };
 }
 
 export async function cmdTargets(ctx: CliContext): Promise<number> {

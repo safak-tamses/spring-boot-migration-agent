@@ -315,3 +315,18 @@ test('Spring Cloud version found nowhere: the wizard asks, validates the train a
   assert.match(policy, /\(entered by bob\); approved by bob/);
   assert.match(cap.text(), /\? cloud\.trains\.3\.5\.version/);
 });
+
+test('upgrade in progress on the work branch: the source version comes from the locked inputs, not the changed POM', async () => {
+  const root = project({ boot: '3.4.13' });
+  const { mkdirSync, writeFileSync: w } = await import('node:fs');
+  mkdirSync(path.join(root, '.spring-upgrade'), { recursive: true });
+  w(path.join(root, '.spring-upgrade/state.json'), JSON.stringify({ version: 1, phases: {}, workBranch: 'upgrade/spring-boot-3.5', baseBranch: 'main' }));
+  w(path.join(root, '.spring-upgrade/inputs.json'), JSON.stringify({ boot: { version: '3.3.2' } }));
+  w(path.join(root, '.spring-upgrade/user-inputs.json'), JSON.stringify({ version: 1, declaredCurrentBoot: '3.3.2', baseBranch: 'main', targetBoot: '3.5' }));
+  const cap = captureIo(root);
+  const p = new ScriptedPrompter([{ text: root }, NO_LOCAL, { select: /3\.5/ }, { confirm: false }]);
+  const code = await main(['wizard'], cap.io, { prompter: p, compose: composeWith(new FakeRunner()) });
+  assert.equal(code, 0, cap.text());
+  assert.match(cap.text(), /upgrade in progress on upgrade\/spring-boot-3\.5: source Boot 3\.3\.2/);
+  assert.match(cap.text(), /Spring Boot\s+3\.3\.2 → 3\.5/);
+});

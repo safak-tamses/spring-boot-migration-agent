@@ -94,12 +94,21 @@ class Wizard {
       ['Spring Cloud', inspected.usesCloud ? 'used' : 'not used'],
       ['Git branch', branch ?? 'detached HEAD'],
     ].map((r) => ['  ' + r[0], r[1]])));
-    if (inspected.current.reason) this.say(`  ${inspected.current.reason}`);
-    if (ui.declaredCurrentBoot && inspected.current.version && !inspected.current.version.startsWith(ui.declaredCurrentBoot)) {
+    // An upgrade in progress: the work branch already carries intermediate versions, so the POM is not the
+    // source version any more; the locked F0 inputs are.
+    const engineState = await c.fs.readJson<{ workBranch?: string; baseBranch?: string }>(PATHS.state);
+    const locked = engineState?.workBranch ? await c.fs.readJson<ResolvedInputs>(PATHS.inputs) : undefined;
+    const inProgress = locked?.boot.version ? locked.boot.version : undefined;
+    if (inProgress) this.say(`  upgrade in progress on ${engineState!.workBranch}: source Boot ${inProgress} from the locked F0 inputs (the work branch POM is not re-inspected)`);
+    else if (inspected.current.reason) this.say(`  ${inspected.current.reason}`);
+    if (!inProgress && ui.declaredCurrentBoot && inspected.current.version && !inspected.current.version.startsWith(ui.declaredCurrentBoot)) {
       throw new SbuError('INPUT_INVALID', `user-inputs.json declares current Boot ${ui.declaredCurrentBoot} but the POM says ${inspected.current.version}; the wizard does not change the source project — fix the declaration with sbu inputs --declared-current`);
     }
     let effectiveBoot: string | undefined;
-    if (!inspected.current.version && inspected.current.source !== 'mixed') {
+    if (inProgress) {
+      if (ui.declaredCurrentBoot && ui.declaredCurrentBoot !== inProgress && !inProgress.startsWith(ui.declaredCurrentBoot)) plan.patch.declaredCurrentBoot = inProgress;
+      inspected = { ...inspected, current: { ...inspected.current, version: inProgress, minor: minorOf(inProgress), reason: undefined } };
+    } else if (!inspected.current.version && inspected.current.source !== 'mixed') {
       effectiveBoot = await this.effectiveBoot(c, rootJava, repo.poms[0]!, inspected.current.refs.some((r) => r.kind === 'enterprise-parent'));
       if (effectiveBoot && ui.declaredCurrentBoot && !effectiveBoot.startsWith(ui.declaredCurrentBoot)) {
         throw new SbuError('INPUT_INVALID', `user-inputs.json declares current Boot ${ui.declaredCurrentBoot} but the effective POM resolves ${effectiveBoot}; fix the declaration with sbu inputs --declared-current`);
@@ -111,14 +120,13 @@ class Wizard {
       const v = await this.ask('Current Spring Boot version (verified against the effective POM in F0.2)', { validate: (x) => /^\d+\.\d+(\.\d+)?$/.test(x) ? undefined : 'use x.y or x.y.z' });
       plan.patch.declaredCurrentBoot = v;
     }
-    const engineState = await c.fs.readJson<{ workBranch?: string; baseBranch?: string }>(PATHS.state);
     await this.requiredInputs(plan, ui, branch, repo.modules, engineState?.workBranch ? engineState : undefined);
 
     // 5. preview guidance and versions
     this.head(5, 'Guidance and version preview (read-only)');
     await this.previewConfluence(plan, c);
     const merged: UserInputs = { ...ui, ...plan.patch, version: 1 };
-    let t = await loadTargets(c, { refresh: !!c.catalog.configured, save: false, signal: this.ctx.signal, declaredCurrent: merged.declaredCurrentBoot });
+    let t = await loadTargets(c, { refresh: !!c.catalog.configured, save: false, signal: this.ctx.signal, declaredCurrent: merged.declaredCurrentBoot, currentOverride: inProgress });
     for (const w of t.warnings) this.say(`  ! ${w}`);
     this.say(`  Artifactory: ${t.catalog.configured ? `${c.artifactory!.baseUrl}/${c.artifactory!.repository}` : 'not configured — availability unknown'}`);
     const currentBoot = inspected.current.version ?? merged.declaredCurrentBoot;
@@ -133,7 +141,7 @@ class Wizard {
         await this.writePolicy(plan, approved);
         c = await this.compose(plan);
         inspected = await inspectProject(c);
-        t = await loadTargets(c, { refresh: false, save: false, signal: this.ctx.signal, declaredCurrent: merged.declaredCurrentBoot });
+        t = await loadTargets(c, { refresh: false, save: false, signal: this.ctx.signal, declaredCurrent: merged.declaredCurrentBoot, currentOverride: inProgress });
       }
     }
     plan.target = await this.chooseTarget(t.options, merged.targetBoot);
@@ -148,7 +156,7 @@ class Wizard {
         if (approved.length) {
           await this.writePolicy(plan, approved);
           c = await this.compose(plan);
-          t = await loadTargets(c, { refresh: false, save: false, signal: this.ctx.signal, declaredCurrent: merged.declaredCurrentBoot });
+          t = await loadTargets(c, { refresh: false, save: false, signal: this.ctx.signal, declaredCurrent: merged.declaredCurrentBoot, currentOverride: inProgress });
           plan.target = t.options.find((o) => o.minor === plan.target!.minor) ?? plan.target;
         }
       }
