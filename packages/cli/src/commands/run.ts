@@ -101,3 +101,12 @@ export async function cmdStartOver(ctx: CliContext): Promise<number> {
   ctx.print(`started over: ${r.abandonedBranch ? `work branch kept as ${r.abandonedBranch}; ` : ''}evidence archived in ${r.archive}. Run sbu run (or sbu wizard) to begin at F0.`);
   return 0;
 }
+
+export async function cmdReopen(ctx: CliContext): Promise<number> {
+  const id = ctx.args[0];
+  if (!id) throw new SbuError('USAGE', 'usage: sbu reopen <approval-id>');
+  const c = await ctx.core();
+  const a = await c.approvals.reopen(id, ctx.decider());
+  ctx.print(`reopened ${a.id} (${a.title}); run sbu run to decide it again`);
+  return 0;
+}

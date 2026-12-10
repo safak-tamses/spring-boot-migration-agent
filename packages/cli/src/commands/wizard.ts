@@ -643,6 +643,18 @@ class Wizard {
         this.say(`  ${result.key} reopened by ${this.ctx.decider()}`);
         continue;
       }
+      const rejected = result.outcome === 'failed' && /rejected:/.test(result.message) ? (await c.approvals.reload(), c.approvals.list({ status: 'rejected', refPrefix: result.key ?? 'J' })) : [];
+      if (rejected.length && this.interactive) {
+        printBlockers(this.ctx, result);
+        const what = await this.p.select(`\n${rejected.length} request(s) of ${result.key} were rejected. What next?`, [
+          { label: 'Re-open the rejected request(s) and decide again (the rejection stays in the audit history)', value: 'reopen' as const },
+          { label: 'Stop here (the run waits; later: sbu reopen <id> and sbu run)', value: 'stop' as const },
+        ], { default: 1 });
+        if (what === 'stop') break;
+        for (const a of rejected) await c.approvals.reopen(a.id, this.ctx.decider());
+        this.say(`  reopened ${rejected.map((a) => a.id).join(', ')}`);
+        continue;
+      }
       if (result.outcome !== 'blocked' || !this.interactive) { printBlockers(this.ctx, result); break; }
       await c.approvals.reload();
       const pending = c.approvals.list({ status: 'pending' });

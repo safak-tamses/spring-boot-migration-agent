@@ -20,6 +20,8 @@ export interface Approval {
   decidedBy?: string;
   note?: string;
   data?: Record<string, string>;
+  /** Earlier decisions of a request that was reopened (audit trail). */
+  history?: { status: ApprovalStatus; decidedAt?: string; decidedBy?: string; note?: string; reopenedAt: string; reopenedBy: string }[];
 }
 export interface ApprovalRequest { kind: ApprovalKind; ref: string; title: string; details?: string; required?: RequiredField[]; fingerprint?: string }
 
@@ -75,6 +77,19 @@ export class ApprovalStore {
     a.decidedBy = opts.by;
     a.note = opts.note === undefined ? undefined : redact(opts.note);
     a.data = opts.data ? Object.fromEntries(Object.entries(opts.data).map(([k, v]) => [k, redact(v)])) : undefined;
+    await this.save();
+    return a;
+  }
+
+  /** Ask a rejected request again (the rejection stays in its history); the step that needs it re-runs. */
+  async reopen(id: string, by: string): Promise<Approval> {
+    const a = this.get(id);
+    if (!a) throw new SbuError('NOT_FOUND', `approval ${id} not found`);
+    if (a.status !== 'rejected') throw new SbuError('STATE', `only a rejected request can be reopened (${id} is ${a.status})`);
+    if (!by.trim()) throw new SbuError('INPUT_INVALID', 'a decider identity is required');
+    a.history = [...(a.history ?? []), { status: a.status, decidedAt: a.decidedAt, decidedBy: a.decidedBy, note: a.note, reopenedAt: this.now().toISOString(), reopenedBy: by }];
+    a.status = 'pending';
+    a.decidedAt = undefined; a.decidedBy = undefined; a.note = undefined; a.data = undefined;
     await this.save();
     return a;
   }
