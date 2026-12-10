@@ -83,6 +83,39 @@ export class VersionCatalog {
     return entry;
   }
 
+  private artifactUrl(gaKey: string, version: string, file: string): string {
+    const [g, a] = gaKey.split(':');
+    return `${this.config!.baseUrl}/${this.config!.repository}/${g!.replace(/\./g, '/')}/${a}/${version}/${file}`;
+  }
+
+  /**
+   * The POM of one exact version, fetched directly (repository metadata of remote/virtual repositories often
+   * lists only cached versions). SNAPSHOTs resolve their timestamped file through the version's metadata.
+   */
+  async pom(gaKey: string, version: string, opts: { signal?: AbortSignal } = {}): Promise<string | undefined> {
+    if (!this.configured) return undefined;
+    const a = gaKey.split(':')[1]!;
+    const headers = authHeader(this.config!.credentials);
+    let file = `${a}-${version}.pom`;
+    if (/-SNAPSHOT$/i.test(version)) {
+      const meta = await this.http(this.artifactUrl(gaKey, version, 'maven-metadata.xml'), { headers, signal: opts.signal });
+      if (meta.status === 200) {
+        const ts = /<timestamp>([^<]+)<\/timestamp>/.exec(meta.text)?.[1];
+        const bn = /<buildNumber>([^<]+)<\/buildNumber>/.exec(meta.text)?.[1];
+        if (ts && bn) file = `${a}-${version.replace(/-SNAPSHOT$/i, '')}-${ts}-${bn}.pom`;
+      }
+    }
+    const res = await this.http(this.artifactUrl(gaKey, version, file), { headers, signal: opts.signal });
+    if (res.status === 401 || res.status === 403) throw new SbuError('CREDENTIALS', `Artifactory rejected the credentials (HTTP ${res.status})`);
+    return res.status === 200 ? res.text : undefined;
+  }
+
+  /** Whether an exact version exists (direct POM lookup); 'unknown' without Artifactory or on errors. */
+  async exists(gaKey: string, version: string, opts: { signal?: AbortSignal } = {}): Promise<Availability> {
+    if (!this.configured) return 'unknown';
+    try { return (await this.pom(gaKey, version, opts)) !== undefined ? 'available' : 'missing'; } catch { return 'unknown'; }
+  }
+
   async availability(gaKey: string, version: string, opts: { signal?: AbortSignal } = {}): Promise<Availability> {
     try {
       const e = await this.get(gaKey, opts);

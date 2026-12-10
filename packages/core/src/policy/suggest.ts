@@ -31,8 +31,10 @@ const BOOT_STARTER_PARENT = 'org.springframework.boot:spring-boot-starter-parent
 
 /** Spring Cloud release train per Boot minor (spring.io compatibility table). Unknown minors are not guessed. */
 export const KNOWN_CLOUD_TRAINS: Record<string, string> = {
-  '2.6': '2021.0', '2.7': '2021.0', '3.0': '2022.0', '3.1': '2022.0', '3.2': '2023.0', '3.3': '2023.0', '3.4': '2024.0', '3.5': '2025.0', '4.0': '2025.1',
+  '2.6': '2021.0', '2.7': '2021.0', '3.0': '2022.0', '3.1': '2022.0', '3.2': '2023.0', '3.3': '2023.0', '3.4': '2024.0', '3.5': '2025.0', '4.0': '2025.1', '4.1': '2025.1',
 };
+/** Runbook minimums (M41-03: Boot 4.1 needs Spring Cloud 2025.1 at least 2025.1.2). */
+export const KNOWN_CLOUD_MINIMUMS: Record<string, string> = { '4.1': '2025.1.2' };
 
 const PRE_RELEASE = /SNAPSHOT|[.-](M|RC|alpha|beta|CR)\d*\b/i;
 export const isRelease = (v: string): boolean => !PRE_RELEASE.test(v);
@@ -54,7 +56,36 @@ export interface DocumentedVersion { version: string; source: string }
 /** A Spring Cloud version named in an approved document, tied to the Boot minor of that document. */
 export interface DocumentedCloudVersion { bootMinor: string; version: string; source: string }
 
-interface Lookup { catalog: VersionCatalog; signal?: AbortSignal; refresh?: boolean; documented?: DocumentedVersion[]; documentedCloud?: DocumentedCloudVersion[] }
+interface Lookup {
+  catalog: VersionCatalog; signal?: AbortSignal; refresh?: boolean;
+  documented?: DocumentedVersion[]; documentedCloud?: DocumentedCloudVersion[];
+  /** Enterprise parent (g:a) whose per-minor POMs may pin Spring Cloud (e.g. com.corp:root-pom-spring-boot). */
+  enterpriseParent?: string; allowSnapshots?: boolean;
+}
+
+/** Spring Cloud version a POM text pins: spring-cloud.version property or a literal spring-cloud-dependencies import. */
+export function cloudVersionInPom(pom: string): string | undefined {
+  const prop = /<spring-cloud\.version>\s*([^<\s]+)\s*<\/spring-cloud\.version>/.exec(pom)?.[1];
+  if (prop && !prop.includes('${')) return prop;
+  const dep = /<artifactId>\s*spring-cloud-dependencies\s*<\/artifactId>\s*<version>\s*([^<\s$]+)\s*<\/version>/.exec(pom)?.[1];
+  return dep;
+}
+
+/** Spring Cloud from the enterprise parent POM of a Boot minor (the platform team's pin), looked up in Artifactory. */
+async function parentCloudVersion(l: Lookup, minor: string): Promise<{ version: string; source: string } | undefined> {
+  if (!l.enterpriseParent || !l.catalog.configured) return undefined;
+  const { versions } = await versionsOf(l, l.enterpriseParent);
+  const inMinor = versions.filter((v) => v.startsWith(`${minor}.`));
+  const candidates = [...inMinor.filter(isRelease).sort(compareVersions).reverse(), ...(l.allowSnapshots ? inMinor.filter((v) => !isRelease(v)).sort(compareVersions).reverse() : [])];
+  for (const v of candidates.slice(0, 3)) {
+    try {
+      const pom = await l.catalog.pom(l.enterpriseParent, v, { signal: l.signal });
+      const cloud = pom && cloudVersionInPom(pom);
+      if (cloud) return { version: cloud, source: `enterprise parent POM ${l.enterpriseParent}:${v} (Artifactory)` };
+    } catch { /* next candidate */ }
+  }
+  return undefined;
+}
 
 const CLOUD_RE = /(?:spring[-\s]?cloud(?:[-.\s]?(?:dependencies|version|release|train|bom))?)[^\n\d]{0,80}?(20\d\d\.\d+\.\d+)/gi;
 
@@ -138,7 +169,8 @@ export async function suggestPolicyValues(policy: Policy, current: string, targe
       const docs = (l.documented ?? []).filter((d) => minorOf(d.version) === to && isRelease(d.version));
       const doc = docs.find((d) => d.version === latestOf(docs.map((x) => x.version)));
       if (doc) {
-        const avail = r.versions.length ? (r.versions.includes(doc.version) ? 'available in Artifactory' : 'NOT found in Artifactory') : 'Artifactory availability unknown';
+        const exists = r.versions.includes(doc.version) ? 'available' : await l.catalog.exists(BOOT_BOM_GA, doc.version, { signal: l.signal });
+        const avail = exists === 'available' ? 'available in Artifactory' : exists === 'missing' ? 'NOT found in Artifactory' : 'Artifactory availability unknown';
         push({ path: pinPath, keys: ['boot', 'pins', to], value: doc.version, source: doc.source, note: avail });
       } else {
         const v = latestOf(r.versions.filter((x) => minorOf(x) === to && isRelease(x)));
@@ -170,12 +202,17 @@ export async function suggestPolicyValues(policy: Policy, current: string, targe
     if (want.has(cloudPath)) {
       const declared = policy.cloud?.trains?.[to]?.train;
       const known = declared && !isPlaceholder(declared) ? declared : KNOWN_CLOUD_TRAINS[to];
-      const minimum = policy.cloud?.trains?.[to]?.minimum ? { minimum: policy.cloud.trains[to]!.minimum } : {};
+      const minimum = policy.cloud?.trains?.[to]?.minimum ? { minimum: policy.cloud.trains[to]!.minimum } : KNOWN_CLOUD_MINIMUMS[to] ? { minimum: KNOWN_CLOUD_MINIMUMS[to] } : {};
       // 1) approved documentation (Confluence pages of this Boot minor), 2) Artifactory, 3) the wizard asks.
       const docs = (l.documentedCloud ?? []).filter((d) => d.bootMinor === to && isRelease(d.version) && (!known || d.version.startsWith(`${known}.`)));
       const doc = docs.find((d) => d.version === latestOf(docs.map((x) => x.version)));
       const train = known;
-      if (doc) {
+      const parent = doc ? undefined : await parentCloudVersion(l, to);
+      const parentOk = parent && isRelease(parent.version) && (!known || parent.version.startsWith(`${known}.`)) ? parent : undefined;
+      if (!doc && parentOk) {
+        push({ path: `cloud.trains.${to}`, keys: ['cloud', 'trains', to], value: { ...minimum, train: train ?? parentOk.version.split('.').slice(0, 2).join('.'), version: parentOk.version }, source: parentOk.source });
+        handled.add(cloudPath);
+      } else if (doc) {
         const docTrain = doc.version.split('.').slice(0, 2).join('.');
         push({ path: `cloud.trains.${to}`, keys: ['cloud', 'trains', to], value: { ...minimum, train: train ?? docTrain, version: doc.version }, source: doc.source });
         handled.add(cloudPath);
@@ -183,7 +220,7 @@ export async function suggestPolicyValues(policy: Policy, current: string, targe
       else {
         const r = await vers(CLOUD_BOM_GA);
         const v = latestOf(r.versions.filter((x) => x.startsWith(`${train}.`) && isRelease(x)));
-        if (!v) fail(cloudPath, `no Confluence page of Boot ${to} names a ${train}.x version, and ${r.error ?? `Artifactory has no ${train}.x release of ${CLOUD_BOM_GA}`}`);
+        if (!v) fail(cloudPath, `no Confluence page of Boot ${to} names a ${train}.x version${l.enterpriseParent ? `, the enterprise parent ${to}.x POM pins none` : ''}, and ${r.error ?? `the Artifactory metadata lists no ${train}.x release of ${CLOUD_BOM_GA}`}`);
         else push({ path: `cloud.trains.${to}`, keys: ['cloud', 'trains', to], value: { ...minimum, train, version: v }, source: `Artifactory ${CLOUD_BOM_GA} (latest ${train}.x release${declared ? '' : '; train from the Spring Cloud compatibility table'})` });
         handled.add(cloudPath);
       }

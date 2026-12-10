@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
-import { applyPolicySuggestions, documentedCloudVersions, documentedVersions, parsePolicy, suggestPolicyValues, VersionCatalog, NodeFileSystem } from '../src/index.js';
+import { applyPolicySuggestions, cloudVersionInPom, documentedCloudVersions, documentedVersions, parsePolicy, suggestPolicyValues, VersionCatalog, NodeFileSystem } from '../src/index.js';
 
 const POLICY = `version: 1
 chain: { stops: ["3.4", "3.5", "4.0"], allowedTargets: ["3.5", "4.0"] }
@@ -39,7 +39,7 @@ test('pins prefer the approved documentation; a missing recipe entry is proposed
   const by = Object.fromEntries(r.suggestions.map((s) => [s.path, s]));
   assert.equal(by['boot.pins.3.5']!.value, '3.5.16');
   assert.match(by['boot.pins.3.5']!.source, /Confluence page "Ortam Upgrade \(v3\.5\.16\)"/);
-  assert.match(by['boot.pins.3.5']!.note!, /availability unknown/);
+  assert.match(by['boot.pins.3.5']!.note!, /NOT found in Artifactory/);
   assert.equal(by['boot.pins.4.0']!.value, '4.0.1');
   assert.deepEqual(by['tools.rewrite.recipes.3.5->4.0']!.value, { recipe: 'org.openrewrite.java.spring.boot4.UpgradeSpringBoot_4_0', artifacts: ['org.openrewrite.recipe:rewrite-spring:6.37.1'] });
   const text = applyPolicySuggestions(POLICY, r.suggestions, 'approved by t');
@@ -73,4 +73,22 @@ test('Spring Cloud: Confluence page of the Boot minor first, Artifactory second,
   const none = await suggestPolicyValues(policy.policy, '3.4.5', '3.5', ['cloud.trains.3.5.version'], { catalog: await catalog({}) });
   assert.equal(none.suggestions.length, 0);
   assert.match(none.unresolved[0]!.reason, /no Confluence page of Boot 3\.5 names a 2025\.0\.x version/);
+});
+
+test('Spring Cloud from the enterprise parent POM of the target minor (SNAPSHOT resolved via version metadata)', async () => {
+  const policy = parsePolicy(POLICY, 'p.yaml');
+  const fs = new NodeFileSystem(mkdtempSync(path.join(tmpdir(), 'sbu-sug-')));
+  const base = 'https://art.example/tech-java/com/corp/pom/root-pom-spring-boot';
+  const files: Record<string, string> = {
+    [`${base}/maven-metadata.xml`]: '<metadata><versioning><versions><version>3.4.5-SNAPSHOT</version><version>3.5.16-SNAPSHOT</version></versions></versioning></metadata>',
+    [`${base}/3.5.16-SNAPSHOT/maven-metadata.xml`]: '<metadata><versioning><snapshot><timestamp>20261201.101010</timestamp><buildNumber>7</buildNumber></snapshot></versioning></metadata>',
+    [`${base}/3.5.16-SNAPSHOT/root-pom-spring-boot-3.5.16-20261201.101010-7.pom`]: '<project><properties><spring-cloud.version>2025.0.1</spring-cloud.version></properties></project>',
+  };
+  const http = async (url: string) => files[url] ? { status: 200, text: files[url]! } : { status: 404, text: '' };
+  const cat = await VersionCatalog.open(fs, http, { baseUrl: 'https://art.example', repository: 'tech-java', credentialSource: 'env', credentials: { token: 't' } });
+  const r = await suggestPolicyValues(policy.policy, '3.4.5', '3.5', ['cloud.trains.3.5.version'], { catalog: cat, enterpriseParent: 'com.corp.pom:root-pom-spring-boot', allowSnapshots: true });
+  assert.deepEqual(r.suggestions[0]!.value, { train: '2025.0', version: '2025.0.1' });
+  assert.match(r.suggestions[0]!.source, /enterprise parent POM com\.corp\.pom:root-pom-spring-boot:3\.5\.16-SNAPSHOT/);
+  assert.equal(cloudVersionInPom('<dependency><groupId>org.springframework.cloud</groupId><artifactId>spring-cloud-dependencies</artifactId><version>2024.0.1</version></dependency>'), '2024.0.1');
+  assert.equal(cloudVersionInPom('<spring-cloud.version>${x}</spring-cloud.version>'), undefined);
 });

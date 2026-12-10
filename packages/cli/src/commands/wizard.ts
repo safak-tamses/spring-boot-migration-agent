@@ -123,8 +123,8 @@ class Wizard {
       // Policy values the target list needs (enterprise parent, exact pins): looked up, then approved by a human.
       const pre = suggestEnterpriseParent(plan.policy.policy, repo.poms[0]!, !!effectiveBoot);
       const gaps = selectabilityGaps(plan.policy.policy, currentBoot, inspected.usesCloud);
-      const found = gaps.target && gaps.missing.length ? await suggestPolicyValues(plan.policy.policy, currentBoot, gaps.target, gaps.missing, { catalog: t.catalog, signal: this.ctx.signal, documented: plan.documented, documentedCloud: plan.documentedCloud }) : { suggestions: [], unresolved: [] };
-      const asked = await this.askCloudVersions(plan, found.unresolved);
+      const found = gaps.target && gaps.missing.length ? await suggestPolicyValues(plan.policy.policy, currentBoot, gaps.target, gaps.missing, { catalog: t.catalog, signal: this.ctx.signal, documented: plan.documented, documentedCloud: plan.documentedCloud, ...this.parentLookup(plan, repo.poms[0]!) }) : { suggestions: [], unresolved: [] };
+      const asked = await this.askCloudVersions(plan, found.unresolved, t.catalog);
       const approved = await this.approveSuggestions(`Policy values the target list needs (stops up to ${gaps.target ?? '-'})`, [...pre, ...found.suggestions, ...asked.suggestions], asked.unresolved);
       if (approved.length) {
         await this.writePolicy(plan, approved);
@@ -139,8 +139,8 @@ class Wizard {
     if (currentBoot) {
       const gaps = this.policyGaps(plan, inspected, rootJava, repo);
       if (gaps.missing.length) {
-        const sug = await suggestPolicyValues(plan.policy.policy, currentBoot, plan.target.minor, gaps.missing, { catalog: t.catalog, signal: this.ctx.signal, documented: plan.documented, documentedCloud: plan.documentedCloud });
-        const asked = await this.askCloudVersions(plan, sug.unresolved);
+        const sug = await suggestPolicyValues(plan.policy.policy, currentBoot, plan.target.minor, gaps.missing, { catalog: t.catalog, signal: this.ctx.signal, documented: plan.documented, documentedCloud: plan.documentedCloud, ...this.parentLookup(plan, repo.poms[0]!) });
+        const asked = await this.askCloudVersions(plan, sug.unresolved, t.catalog);
         const approved = await this.approveSuggestions(`Policy values ${currentBoot} → ${plan.target.minor} still needs`, [...sug.suggestions, ...asked.suggestions], asked.unresolved);
         if (approved.length) {
           await this.writePolicy(plan, approved);
@@ -389,7 +389,13 @@ class Wizard {
   }
 
   /** Spring Cloud versions found neither in Confluence nor in Artifactory: ask the developer (empty answer = leave it open). */
-  private async askCloudVersions(plan: Plan, unresolved: { path: string; reason: string }[]): Promise<{ suggestions: PolicySuggestion[]; unresolved: { path: string; reason: string }[] }> {
+  private parentLookup(plan: Plan, rootPom: PomFile): { enterpriseParent?: string; allowSnapshots?: boolean } {
+    const parent = rootPom.parent();
+    if (!parent || ga(parent) === 'org.springframework.boot:spring-boot-starter-parent') return {};
+    return { enterpriseParent: ga(parent), allowSnapshots: !!plan.policy.policy.enterprise?.allowSnapshots || /SNAPSHOT/i.test(parent.version ?? '') };
+  }
+
+  private async askCloudVersions(plan: Plan, unresolved: { path: string; reason: string }[], catalog: Awaited<ReturnType<typeof loadTargets>>['catalog']): Promise<{ suggestions: PolicySuggestion[]; unresolved: { path: string; reason: string }[] }> {
     const suggestions: PolicySuggestion[] = [];
     const rest: { path: string; reason: string }[] = [];
     for (const u of unresolved) {
@@ -403,8 +409,10 @@ class Wizard {
         validate: (x) => !x ? undefined : !/^20\d\d\.\d+\.\d+$/.test(x) ? 'use a release like 2025.0.1' : train && !x.startsWith(`${train}.`) ? `Boot ${minor} uses the ${train}.x train` : undefined,
       });
       if (!v) { rest.push(u); continue; }
+      const exists = await catalog.exists('org.springframework.cloud:spring-cloud-dependencies', v, { signal: this.ctx.signal });
+      if (exists === 'missing') this.say(`  ! spring-cloud-dependencies ${v} was NOT found in Artifactory; the build will fail to resolve it unless it is published.`);
       const minimum = plan.policy.policy.cloud?.trains?.[minor]?.minimum;
-      suggestions.push({ path: `cloud.trains.${minor}`, keys: ['cloud', 'trains', minor], value: { ...(minimum ? { minimum } : {}), train: train ?? v.split('.').slice(0, 2).join('.'), version: v }, source: `entered by ${this.ctx.decider()}` });
+      suggestions.push({ path: `cloud.trains.${minor}`, keys: ['cloud', 'trains', minor], value: { ...(minimum ? { minimum } : {}), train: train ?? v.split('.').slice(0, 2).join('.'), version: v }, source: `entered by ${this.ctx.decider()}${exists === 'available' ? ', available in Artifactory' : ''}` });
     }
     return { suggestions, unresolved: rest };
   }
