@@ -3,7 +3,7 @@ import * as path from 'node:path';
 import {
   artifactoryConfig, ARTIFACTORY_ENV, buildReport, cacheManifest, CancelledError, collectRepoFiles, confluenceConfig, CONFLUENCE_ENV, deriveJumps,
   EXIT_CODES, GATE_CONTRACT_VERSION, ga, isPlaceholder, javaReleaseOf, loadPolicyFile, locatePolicy, ModelSelection, neededPolicyPaths, NodeFileSystem,
-  parseJavaRelease, PATHS, resolveEffectiveBoot, selectabilityGaps, suggestPolicyValues, suggestEnterpriseParent, suggestEntLibPins, applyPolicySuggestions, upsertKnowledgeBlock, BRIDGE_ENV, bridgeProvider, openAiProvider, preferredModel, draftPrechecks, draftSlot, planExclusions, applyExclusions, PomFile, DRAFTABLE_SLOTS, stopsBetween, jumpKey, minorOf, scanInventory, CONFLUENCE_CACHE, type ResolvedInputs, documentedVersions, documentedCloudVersions, KNOWN_CLOUD_TRAINS, type DocumentedVersion, type DocumentedCloudVersion, upsertEntLibPinsBlock, parsePolicy, type PolicySuggestion, previewConfluence, readUserInputs, SbuError, SLOT_IDS, unresolvedPaths, validateUserInputs, writeReport,
+  parseJavaRelease, PATHS, resolveEffectiveBoot, selectabilityGaps, suggestPolicyValues, suggestNewTargets, suggestEnterpriseParent, suggestEntLibPins, applyPolicySuggestions, upsertKnowledgeBlock, BRIDGE_ENV, bridgeProvider, openAiProvider, preferredModel, draftPrechecks, draftSlot, planExclusions, applyExclusions, PomFile, DRAFTABLE_SLOTS, stopsBetween, jumpKey, minorOf, scanInventory, CONFLUENCE_CACHE, type ResolvedInputs, documentedVersions, documentedCloudVersions, KNOWN_CLOUD_TRAINS, type DocumentedVersion, type DocumentedCloudVersion, upsertEntLibPinsBlock, parsePolicy, type PolicySuggestion, previewConfluence, readUserInputs, SbuError, SLOT_IDS, unresolvedPaths, validateUserInputs, writeReport,
   type Approval, type Composed, type Credentials, type KnowledgeView, type LoadedPolicy, type LocalStart, type ProjectFacts, type RunResult,
   type TargetOption, type UpgradeReport, type UserInputs, type UserInputsPatch,
 } from '@spring-upgrade/core';
@@ -130,6 +130,23 @@ class Wizard {
     for (const w of t.warnings) this.say(`  ! ${w}`);
     this.say(`  Artifactory: ${t.catalog.configured ? `${c.artifactory!.baseUrl}/${c.artifactory!.repository}` : 'not configured — availability unknown'}`);
     const currentBoot = inspected.current.version ?? merged.declaredCurrentBoot;
+    if (currentBoot && this.interactive && plan.documented?.length) {
+      // Targets the approved Confluence pages name but the policy chain does not offer (e.g. 4.1.1).
+      for (const o of suggestNewTargets(plan.policy.policy, currentBoot, plan.documented)) {
+        this.say(`  Confluence names Spring Boot ${o.pin} (${o.source}), but the policy does not offer ${o.minor} as a target.`);
+        const choices: Choice<'keep' | 'skip' | 'no'>[] = [];
+        if (o.undocumentedStops.length) {
+          choices.push({ label: `Add ${o.minor} (pin ${o.pin}) and go directly: drop stop(s) ${o.undocumentedStops.join(', ')} (no approved pin or Confluence page)`, value: 'skip' });
+          choices.push({ label: `Add ${o.minor} (pin ${o.pin}) and keep stop(s) ${o.undocumentedStops.join(', ')} (their exact pins must be approved first)`, value: 'keep' });
+        } else choices.push({ label: `Add ${o.minor} as a target (pin ${o.pin})`, value: 'keep' });
+        choices.push({ label: 'Do not change the policy', value: 'no' });
+        const pickT = await this.p.select(`  Add Spring Boot ${o.minor} to the policy targets?`, choices, { default: 0 });
+        if (pickT === 'no') continue;
+        await this.writePolicy(plan, pickT === 'skip' ? o.skipUndocumented : o.keep);
+        c = await this.compose(plan);
+        t = await loadTargets(c, { refresh: false, save: false, signal: this.ctx.signal, declaredCurrent: merged.declaredCurrentBoot, currentOverride: inProgress });
+      }
+    }
     if (currentBoot) {
       // Policy values the target list needs (enterprise parent, exact pins): looked up, then approved by a human.
       const pre = suggestEnterpriseParent(plan.policy.policy, repo.poms[0]!, !!effectiveBoot);
@@ -397,7 +414,7 @@ class Wizard {
       return o;
     }
     const choices: Choice<TargetOption>[] = options.map((o) => ({ label: `Spring Boot ${o.minor} → ${o.pin ?? '?'}`, hint: `${o.jumps.length} jump(s): ${o.jumps.map((j) => j.key).join(', ')}${o.recommended ? ' (recommended)' : ''}`, value: o, disabled: o.selectable ? undefined : o.reason }));
-    const picked = await this.p.select('Target Spring Boot version (policy targets only; intermediate stops are never skipped):', choices, { default: recIdx >= 0 ? recIdx : undefined });
+    const picked = await this.p.select('Target Spring Boot version (policy targets only; intermediate stops are never skipped; to add another version, add it to policy chain.stops/allowedTargets/boot.pins):', choices, { default: recIdx >= 0 ? recIdx : undefined });
     if (recorded && recorded !== picked.minor) this.say(`  note: replaces the previously recorded target ${recorded} (your explicit choice)`);
     return picked;
   }

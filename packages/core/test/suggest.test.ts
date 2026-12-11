@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
-import { applyPolicySuggestions, cloudVersionInPom, documentedCloudVersions, documentedVersions, parsePolicy, suggestPolicyValues, VersionCatalog, NodeFileSystem } from '../src/index.js';
+import { applyPolicySuggestions, suggestNewTargets, cloudVersionInPom, documentedCloudVersions, documentedVersions, parsePolicy, suggestPolicyValues, VersionCatalog, NodeFileSystem } from '../src/index.js';
 
 const POLICY = `version: 1
 chain: { stops: ["3.4", "3.5", "4.0"], allowedTargets: ["3.5", "4.0"] }
@@ -91,4 +91,20 @@ test('Spring Cloud from the enterprise parent POM of the target minor (SNAPSHOT 
   assert.match(r.suggestions[0]!.source, /enterprise parent POM com\.corp\.pom:root-pom-spring-boot:3\.5\.16-SNAPSHOT/);
   assert.equal(cloudVersionInPom('<dependency><groupId>org.springframework.cloud</groupId><artifactId>spring-cloud-dependencies</artifactId><version>2024.0.1</version></dependency>'), '2024.0.1');
   assert.equal(cloudVersionInPom('<spring-cloud.version>${x}</spring-cloud.version>'), undefined);
+});
+
+test('targets named by Confluence but missing from the policy are offered, with or without undocumented stops', () => {
+  const policy = parsePolicy(POLICY, 'p.yaml');
+  const documented = documentedVersions(['PAS/PKS/AKS/OCP Ortam Upgrade (v3.5.16)', 'Spring Boot 3.5.8 Upgrade', 'Spring Boot 4.1.1 Upgrade', 'PAS/PKS/AKS/OCP Ortam Upgrade (v4.1.1)', 'Spring Boot 3.1.5 Upgrade']);
+  const offers = suggestNewTargets(policy.policy, '3.4.5', documented);
+  assert.deepEqual(offers.map((o) => `${o.minor}=${o.pin}`), ['4.1=4.1.1'], '3.5 is already a target; older minors are ignored');
+  const o = offers[0]!;
+  assert.deepEqual(o.undocumentedStops, ['4.0']);
+  const direct = parsePolicy(applyPolicySuggestions(POLICY, o.skipUndocumented, 'approved by t'), 'p.yaml').policy;
+  assert.deepEqual(direct.chain.stops, ['3.4', '3.5', '4.1']);
+  assert.deepEqual(direct.chain.allowedTargets, ['3.5', '4.1']);
+  assert.equal(direct.boot.pins['4.1'], '4.1.1');
+  const kept = parsePolicy(applyPolicySuggestions(POLICY, o.keep, 'approved by t'), 'p.yaml').policy;
+  assert.deepEqual(kept.chain.stops, ['3.4', '3.5', '4.0', '4.1']);
+  assert.deepEqual(kept.chain.allowedTargets, ['3.5', '4.0', '4.1']);
 });

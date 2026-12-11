@@ -369,3 +369,52 @@ export function upsertKnowledgeBlock(markdown: string, slot: string, content: un
 export function upsertEntLibPinsBlock(markdown: string, content: unknown, header: string): string {
   return upsertKnowledgeBlock(markdown, 'ENT_LIB_PINS', content, header);
 }
+
+export interface NewTargetOffer {
+  minor: string;
+  pin: string;
+  source: string;
+  /** Stops between the current version and this target that have neither an approved pin nor a document. */
+  undocumentedStops: string[];
+  /** Policy edits: add the stop/target and pin, with and without the undocumented stops. */
+  keep: PolicySuggestion[];
+  skipUndocumented: PolicySuggestion[];
+}
+
+/**
+ * Targets the approved documents name but the policy does not offer (e.g. a "Spring Boot 4.1.1 Upgrade" page while
+ * the chain ends at 4.0). Never applied by itself: the wizard shows the offer and the developer decides, including
+ * whether intermediate stops without any approved pin or document stay in the chain (R1 applies to policy stops).
+ */
+export function suggestNewTargets(policy: Policy, current: string, documented: DocumentedVersion[]): NewTargetOffer[] {
+  const cur = minorOf(current);
+  const byMinor = new Map<string, DocumentedVersion>();
+  for (const d of documented.filter((x) => isRelease(x.version) && compareMinors(minorOf(x.version), cur) > 0)) {
+    const m = minorOf(d.version);
+    const prev = byMinor.get(m);
+    if (!prev || compareVersions(d.version, prev.version) > 0) byMinor.set(m, d);
+  }
+  const docMinors = new Set(byMinor.keys());
+  const offers: NewTargetOffer[] = [];
+  for (const [m, d] of [...byMinor].sort((a, b) => compareMinors(a[0], b[0]))) {
+    if (policy.chain.allowedTargets.includes(m) && policy.chain.stops.includes(m)) continue; // pins of existing targets are suggested elsewhere
+    const stops = [...new Set([...policy.chain.stops, m])].sort(compareMinors);
+    const between = stops.filter((x) => compareMinors(x, cur) > 0 && compareMinors(x, m) < 0);
+    const undocumentedStops = between.filter((x) => missingValue(policy.boot.pins[x]) && !docMinors.has(x));
+    const targets = [...new Set([...policy.chain.allowedTargets, m])].sort(compareMinors);
+    const pin: PolicySuggestion = { path: `boot.pins.${m}`, keys: ['boot', 'pins', m], value: d.version, source: d.source };
+    const src = `${d.source} (target not in the policy chain)`;
+    const keep: PolicySuggestion[] = [
+      { path: 'chain.stops', keys: ['chain', 'stops'], value: stops, source: src },
+      { path: 'chain.allowedTargets', keys: ['chain', 'allowedTargets'], value: targets, source: src },
+      pin,
+    ];
+    const skipUndocumented: PolicySuggestion[] = undocumentedStops.length ? [
+      { path: 'chain.stops', keys: ['chain', 'stops'], value: stops.filter((x) => !undocumentedStops.includes(x)), source: `${src}; stops ${undocumentedStops.join(', ')} have no approved pin or document` },
+      { path: 'chain.allowedTargets', keys: ['chain', 'allowedTargets'], value: targets.filter((x) => !undocumentedStops.includes(x)), source: src },
+      pin,
+    ] : keep;
+    offers.push({ minor: m, pin: d.version, source: d.source, undocumentedStops, keep, skipUndocumented });
+  }
+  return offers;
+}
