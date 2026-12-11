@@ -769,6 +769,9 @@ class Wizard {
         choices.push({ label: `Re-draft ENT_LIB_PINS from Artifactory: pick the ${minor} parent that brings Spring Boot ${pin} (currently ${pv} → ${brings})`, value: 'entfix' });
         choices.push({ label: `Keep the parent and target Spring Boot ${brings} instead (policy boot.pins.${minor} = ${brings})`, value: 'pinfix' });
       }
+      const recipeFix = [...blockedText.matchAll(/recipe (\S+) not discoverable with (\S+) \((\d+\.\d+->\d+\.\d+)\); available instead: ([\w.,]+)/g)].map((m) => ({ missing: m[1]!, artifacts: m[2]!, key: m[3]!, alt: m[4]! }));
+      const uniqRecipeFix = recipeFix.filter((r, i) => recipeFix.findIndex((x) => x.key === r.key) === i);
+      for (const r of uniqRecipeFix) choices.push({ label: `Use ${r.alt} for ${r.key} (listed by rewrite:discover in ${r.artifacts}; policy tools.rewrite.recipes.${r.key}.recipe)`, value: `recipefix:${r.key}` });
       if (approvedUnlocked.length) choices.push({ label: `Lock ${approvedUnlocked.length} approved knowledge item(s) (sbu knowledge lock)${c.fs.exists(PATHS.planLock) ? ' (new slots are fine; changing knowledge the plan was locked with makes it stale)' : ''}`, value: 'lock' });
       const st = c.fs.exists(PATHS.planLock) ? (await openEngine(c)).state : undefined;
       if (st?.workBranch) choices.push({ label: 'Start the whole upgrade over from F0 (after correcting policy/knowledge; this work branch is kept as -abandoned-)', value: 'startover' });
@@ -780,6 +783,12 @@ class Wizard {
       if (action === 'rerun' && /phase is Fixing/.test(result.message) && !(await c.git.dirty()).length) {
         const sure = await this.p.confirm('  No change in the working tree: running again will fail the same gates a second time and STOP the phase (rollback). Run anyway?', { default: false });
         if (!sure) { runEngine = false; continue; }
+      }
+      if (action.startsWith('recipefix:')) {
+        const r = uniqRecipeFix.find((x) => `recipefix:${x.key}` === action)!;
+        await this.writePolicy(plan, [{ path: `tools.rewrite.recipes.${r.key}.recipe`, keys: ['tools', 'rewrite', 'recipes', r.key, 'recipe'], value: r.alt, source: `rewrite:discover with ${r.artifacts} (${r.missing} is not in this version)` }]);
+        this.say('  The OpenRewrite patch is still reviewed by you in F3.3 before anything is applied. If TOOLING_APPROVAL names the old recipe, update its text when convenient.');
+        continue;
       }
       if (action === 'd4fix') {
         if (!(await this.fixJavaxExclusions(plan, c, d4!))) runEngine = false;

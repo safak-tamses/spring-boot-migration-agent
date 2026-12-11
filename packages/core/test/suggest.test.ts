@@ -108,3 +108,15 @@ test('targets named by Confluence but missing from the policy are offered, with 
   assert.deepEqual(kept.chain.stops, ['3.4', '3.5', '4.0', '4.1']);
   assert.deepEqual(kept.chain.allowedTargets, ['3.5', '4.0', '4.1']);
 });
+
+test('Boot 4.1 recipe: composite of UpgradeSpringBoot_4_0 and SpringBootProperties_4_1; alternatives come from discover output', async () => {
+  const { recipeNameFor, recipeAlternative, splitRecipes } = await import('../src/policy/suggest.js');
+  assert.equal(recipeNameFor('4.1'), 'org.openrewrite.java.spring.boot4.UpgradeSpringBoot_4_0,org.openrewrite.java.spring.boot4.SpringBootProperties_4_1');
+  assert.equal(recipeNameFor('3.5'), 'org.openrewrite.java.spring.boot3.UpgradeSpringBoot_3_5');
+  assert.deepEqual(splitRecipes('a.B, c.D'), ['a.B', 'c.D']);
+  const out = '[INFO] Available Recipes:\n[INFO]     org.openrewrite.java.spring.boot4.UpgradeSpringBoot_4_0\n[INFO]     org.openrewrite.java.spring.boot4.SpringBootProperties_4_0\n[INFO]     org.openrewrite.java.spring.boot4.SpringBootProperties_4_1\n[INFO]     org.openrewrite.java.spring.boot3.UpgradeSpringBoot_3_5\n';
+  assert.equal(recipeAlternative(out, '4.1'), 'org.openrewrite.java.spring.boot4.UpgradeSpringBoot_4_0,org.openrewrite.java.spring.boot4.SpringBootProperties_4_1');
+  assert.equal(recipeAlternative(out, '4.0'), 'org.openrewrite.java.spring.boot4.UpgradeSpringBoot_4_0');
+  assert.equal(recipeAlternative(out, '4.2'), 'org.openrewrite.java.spring.boot4.UpgradeSpringBoot_4_0,org.openrewrite.java.spring.boot4.SpringBootProperties_4_1');
+  assert.equal(recipeAlternative('[INFO] nothing', '4.1'), undefined);
+});

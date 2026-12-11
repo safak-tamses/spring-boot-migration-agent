@@ -44,9 +44,47 @@ function missingValue(v: unknown): boolean {
   return v === undefined || v === null || v === '' || isPlaceholder(v) || (Array.isArray(v) && (v.length === 0 || v.some(isPlaceholder)));
 }
 
+/**
+ * Minors without their own UpgradeSpringBoot_X_Y composite in the open-source rewrite-spring (checked against
+ * 6.37.1): the previous composite plus the property recipe of the minor. tools.rewrite.recipes.*.recipe accepts a
+ * comma-separated list (it is passed to -Drewrite.activeRecipes as is).
+ */
+export const RECIPE_COMPOSITES: Record<string, string[]> = {
+  '4.1': ['org.openrewrite.java.spring.boot4.UpgradeSpringBoot_4_0', 'org.openrewrite.java.spring.boot4.SpringBootProperties_4_1'],
+};
+
 export function recipeNameFor(to: string): string | undefined {
+  if (RECIPE_COMPOSITES[to]) return RECIPE_COMPOSITES[to]!.join(',');
   const [maj, min] = to.split('.');
   if (maj === '3' || maj === '4') return `org.openrewrite.java.spring.boot${maj}.UpgradeSpringBoot_${maj}_${min}`;
+  return undefined;
+}
+
+/** The recipes of a policy recipe value (one name or a comma-separated list). */
+export function splitRecipes(recipe: string): string[] {
+  return recipe.split(',').map((r) => r.trim()).filter(Boolean);
+}
+
+/**
+ * Replacement for a recipe that `rewrite:discover` did not list, built only from recipes that it did list:
+ * UpgradeSpringBoot_X_Y if present, else the newest UpgradeSpringBoot_X_* below Y plus the SpringBootProperties
+ * recipes of the minors up to Y.
+ */
+export function recipeAlternative(discoverOutput: string, to: string): string | undefined {
+  const [maj, minS] = to.split('.');
+  const min = Number(minS);
+  if (!maj || Number.isNaN(min)) return undefined;
+  const ns = `org.openrewrite.java.spring.boot${maj}`;
+  const found = new Set(discoverOutput.match(new RegExp(`${ns.replace(/\./g, '\\.')}\\.(?:UpgradeSpringBoot|SpringBootProperties)_${maj}_\\d+`, 'g')) ?? []);
+  const upgrade = (m: number) => `${ns}.UpgradeSpringBoot_${maj}_${m}`;
+  const props = (m: number) => `${ns}.SpringBootProperties_${maj}_${m}`;
+  if (found.has(upgrade(min))) return upgrade(min);
+  for (let m = min - 1; m >= 0; m--) {
+    if (!found.has(upgrade(m))) continue;
+    const extra: string[] = [];
+    for (let k = m + 1; k <= min; k++) if (found.has(props(k))) extra.push(props(k));
+    return [upgrade(m), ...extra].join(',');
+  }
   return undefined;
 }
 

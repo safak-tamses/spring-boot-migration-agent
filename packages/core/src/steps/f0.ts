@@ -16,6 +16,7 @@ import { lifecycleEvidence } from './maven.js';
 import { logSignatures } from '../node/app.js';
 import { startApp } from './runtime.js';
 import { bootVersionOfParent } from './parent-boot.js';
+import { recipeAlternative, splitRecipes } from '../policy/suggest.js';
 
 import { measureEnvironment, parseJavaRelease } from './env.js';
 export { parseJavaRelease };
@@ -193,9 +194,19 @@ const F0_8: StepExecutor = {
     const discovered: Record<string, boolean> = {};
     for (const j of plan.jumps) {
       const res = await ctx.maven.run([`org.openrewrite.maven:rewrite-maven-plugin:${ctx.policy.policy.tools.rewrite.plugin}:discover`, `-Drewrite.recipeArtifactCoordinates=${j.recipeArtifacts.join(',')}`, '-Drewrite.recursion=0'], { jdk: j.java.rewriteJdk, signal: ctx.signal, timeoutMs: 900000 });
-      await ctx.log(`discover-${j.id}.log`, res.stdout + res.stderr);
-      discovered[j.recipe] = res.code === 0 && res.stdout.includes(j.recipe);
-      if (!discovered[j.recipe]) problems.push(`recipe ${j.recipe} not discoverable with ${j.recipeArtifacts.join(', ')} (${j.key})`);
+      const logPath = await ctx.log(`discover-${j.id}.log`, res.stdout + res.stderr);
+      if (res.code !== 0) {
+        discovered[j.recipe] = false;
+        const why = (res.stdout + res.stderr).split(/\r?\n/).map((l) => l.trim()).find((l) => /^\[ERROR\]\s*\S/.test(l))?.replace(/^\[ERROR\]\s*/, '').slice(0, 300) ?? res.error ?? `exit ${res.code}`;
+        problems.push(`rewrite:discover failed for ${j.key} with ${j.recipeArtifacts.join(', ')}: ${why} (log ${logPath})`);
+        continue;
+      }
+      const missing = splitRecipes(j.recipe).filter((r) => !new RegExp(`(^|[^\\w.])${r.replace(/\./g, '\\.')}(?![\\w])`, 'm').test(res.stdout));
+      discovered[j.recipe] = missing.length === 0;
+      if (missing.length) {
+        const alt = recipeAlternative(res.stdout, j.to);
+        problems.push(`recipe ${missing.join(',')} not discoverable with ${j.recipeArtifacts.join(',')} (${j.key})${alt ? `; available instead: ${alt}` : ''}`);
+      }
     }
     const pins: { artifact: string; resolved: boolean }[] = [];
     const resolvePin = async (artifact: string, jdk?: number) => {
