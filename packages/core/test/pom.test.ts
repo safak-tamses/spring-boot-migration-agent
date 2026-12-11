@@ -73,3 +73,29 @@ test('coordinate swaps rename, add-when-present and remove', () => {
   const rm = applySwaps(p, [{ from: 'com.x:lib', remove: true }]);
   assert.equal(rm.pom.findDependency('com.x', 'lib'), undefined);
 });
+
+test('compile errors: Windows /D:/ paths are project-relative, symbols split clusters', async () => {
+  const { parseCompileErrors, relPath } = await import('../src/steps/maven.js');
+  const { clusterErrors } = await import('../src/steps/llm-fix.js');
+  const root = 'D:\\dev\\projects\\portfolio-summary-bff';
+  assert.equal(relPath(root, '/D:/dev/projects/portfolio-summary-bff/src/test/java/A.java'), 'src/test/java/A.java');
+  assert.equal(relPath(root, 'd:\\dev\\projects\\portfolio-summary-bff\\src\\B.java'), 'src/B.java');
+  assert.equal(relPath('/repo', '/repo/src/C.java'), 'src/C.java');
+  const log = [
+    '[ERROR] /D:/dev/projects/portfolio-summary-bff/src/test/java/a/XControllerTest.java:[58,6] cannot find symbol',
+    '  symbol:   class WebMvcTest',
+    '  location: package org.springframework.boot.test.autoconfigure.web.servlet',
+    '[ERROR] /D:/dev/projects/portfolio-summary-bff/src/test/java/a/YControllerTest.java:[12,2] cannot find symbol',
+    '  symbol:   class WebMvcTest',
+    '[ERROR] /D:/dev/projects/portfolio-summary-bff/src/test/java/a/ZServiceTest.java:[30,9] cannot find symbol',
+    '  symbol:   class ObjectMapper',
+  ].join('\r\n');
+  const errs = parseCompileErrors(log, root);
+  assert.equal(errs[0]!.file, 'src/test/java/a/XControllerTest.java');
+  assert.equal(errs[0]!.symbol, 'class WebMvcTest');
+  assert.equal(errs[0]!.location, 'package org.springframework.boot.test.autoconfigure.web.servlet');
+  const cl = clusterErrors(errs);
+  assert.equal(cl.length, 2);
+  assert.equal(cl[0]!.errors.length, 2);
+  assert.match(cl[0]!.code, /WebMvcTest/);
+});

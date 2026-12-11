@@ -6,7 +6,7 @@ import type { LoadedPolicy } from '../policy/types.js';
 import { parseXml, childrenNamed } from '../pom/xml.js';
 import type { NodeFileSystem } from '../util/fs.js';
 
-export interface CompileError { file: string; line: number; column: number; message: string; code: string }
+export interface CompileError { file: string; line: number; column: number; message: string; code: string; symbol?: string; location?: string }
 export type TestOutcome = 'passed' | 'failed' | 'error' | 'skipped' | 'flaky';
 export interface TestCase { id: string; outcome: TestOutcome; message?: string; stack?: string; reruns: number }
 export interface TestTotals { total: number; passed: number; failures: number; errors: number; skipped: number; flaky: number }
@@ -62,7 +62,20 @@ export class Maven {
 
 export function emptyTotals(): TestTotals { return { total: 0, passed: 0, failures: 0, errors: 0, skipped: 0, flaky: 0 }; }
 
-function relPath(root: string, p: string): string {
+/**
+ * Project-relative path of a file named by a Maven log. On Windows javac/maven-compiler print `/D:/dir/File.java`
+ * (URL style) or `D:\\dir\\File.java`; drive letters and separators are compared case-insensitively there.
+ */
+export function relPath(root: string, p: string): string {
+  const drive = /^\/?([A-Za-z]):[\\/]/;
+  if (drive.test(p) || drive.test(root)) {
+    const norm = (x: string) => x.replace(/^\/(?=[A-Za-z]:)/, '').replace(/\\/g, '/').replace(/\/+$/, '');
+    const r = norm(root);
+    const f = norm(p);
+    if (drive.test(f) && f.toLowerCase().startsWith(`${r.toLowerCase()}/`)) return f.slice(r.length + 1);
+    if (!drive.test(f)) return path.posix.normalize(f).replace(/^\.\//, '');
+    return f;
+  }
   const abs = path.isAbsolute(p) ? p : path.join(root, p);
   return path.relative(root, abs).split(path.sep).join('/');
 }
@@ -73,7 +86,11 @@ export function parseCompileErrors(log: string, root: string): CompileError[] {
   let m: RegExpExecArray | null;
   const seen = new Set<string>();
   while ((m = re.exec(log))) {
-    const e = { file: relPath(root, m[1]!), line: Number(m[2]), column: Number(m[3]), message: m[4]!.trim(), code: errorCode(m[4]!) };
+    // javac continuation lines ("  symbol:   class WebMvcTest", "  location: ...") say what is missing
+    const after = log.slice(re.lastIndex, re.lastIndex + 600).split(/\r?\n/).slice(1, 4);
+    const symbol = after.map((l) => /^(?:\[ERROR\])?\s+symbol:\s+(.+?)\s*$/.exec(l)?.[1]).find(Boolean);
+    const location = after.map((l) => /^(?:\[ERROR\])?\s+location:\s+(.+?)\s*$/.exec(l)?.[1]).find(Boolean);
+    const e: CompileError = { file: relPath(root, m[1]!), line: Number(m[2]), column: Number(m[3]), message: m[4]!.trim(), code: errorCode(m[4]!), ...(symbol ? { symbol } : {}), ...(location ? { location } : {}) };
     const k = `${e.file}:${e.line}:${e.column}:${e.message}`;
     if (!seen.has(k)) { seen.add(k); out.push(e); }
   }
