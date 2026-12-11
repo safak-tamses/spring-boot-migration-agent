@@ -36,7 +36,17 @@ export class NodeFileSystem {
     await fsp.mkdir(path.dirname(p), { recursive: true });
     const tmp = `${p}.${process.pid}.tmp`;
     await fsp.writeFile(tmp, content, 'utf8');
-    await fsp.rename(tmp, p);
+    // Windows: replacing a file another process has open (VS Code watcher, antivirus, indexer) fails with
+    // EPERM/EACCES/EBUSY for a moment. Retry with backoff; as a last resort overwrite in place.
+    for (let i = 0; ; i++) {
+      try { await fsp.rename(tmp, p); return; } catch (e) {
+        const code = (e as NodeJS.ErrnoException).code ?? '';
+        if (!['EPERM', 'EACCES', 'EBUSY'].includes(code)) { await fsp.rm(tmp, { force: true }); throw e; }
+        if (i >= 8) break;
+        await new Promise((r) => setTimeout(r, 50 * 2 ** Math.min(i, 5)));
+      }
+    }
+    try { await fsp.writeFile(p, content, 'utf8'); } finally { await fsp.rm(tmp, { force: true }).catch(() => undefined); }
   }
 
   async writeJson(rel: string, value: unknown): Promise<void> {

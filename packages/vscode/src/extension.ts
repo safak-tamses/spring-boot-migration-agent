@@ -81,6 +81,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     try { await fn(...a); } catch (e) { vscode.window.showErrorMessage(`Spring Upgrade: ${(e as Error).message}`); }
   }));
 
+  // While the terminal wizard runs it owns .spring-upgrade; the panel does not re-read those files (Windows locks).
+  let wizardRunning = 0;
   let bridgeInstance: Bridge | undefined;
   const bridgeOf = async () => {
     if (!bridgeInstance) { bridgeInstance = new Bridge(secrets, output); context.subscriptions.push(bridgeInstance); }
@@ -100,7 +102,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     if (policy) args.push('--policy', policy);
     const term = vscode.window.createTerminal({ name: 'Spring Upgrade wizard', shellPath: node.exe, shellArgs: args, cwd: root, env, isTransient: true });
     term.show();
-    const sub = vscode.window.onDidCloseTerminal((t) => { if (t === term) { sub.dispose(); void controller.refresh(); } });
+    wizardRunning++;
+    const sub = vscode.window.onDidCloseTerminal((t) => { if (t === term) { sub.dispose(); wizardRunning = Math.max(0, wizardRunning - 1); void controller.refresh(); } });
   });
   cmd('sbu.run', () => controller.run({ kind: 'end' }));
   cmd('sbu.runNext', () => controller.run({ kind: 'next' }));
@@ -229,7 +232,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   });
 
   let timer: NodeJS.Timeout | undefined;
-  const debounce = () => { if (timer) clearTimeout(timer); timer = setTimeout(() => void controller.refresh(), 400); };
+  const debounce = () => { if (wizardRunning) return; if (timer) clearTimeout(timer); timer = setTimeout(() => void controller.refresh(), 400); };
   for (const glob of ['**/pom.xml', 'policy.yaml', '.spring-upgrade/**/*.json', '.spring-upgrade/policy/*.yaml', 'knowledge/**/*.md']) {
     const w = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(root, glob));
     w.onDidChange(debounce); w.onDidCreate(debounce); w.onDidDelete(debounce);
