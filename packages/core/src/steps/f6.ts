@@ -3,6 +3,16 @@ import { logSignatures } from '../node/app.js';
 import type { StepContext, StepExecutor } from './context.js';
 import { awaitApproval, awaitApprovals, failed, lifecycleOutcome, notApplicable, passed, repo, runLifecycle, savePom } from './common.js';
 import { modelFix } from './llm-fix.js';
+import { smokeSelection } from '../knowledge/drafts.js';
+
+/** First lines that say why Maven failed (outside test results), for the step summary and evidence. */
+function buildErrorLines(log: string): string[] {
+  const lines = log.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const errs = lines.filter((l) => /^\[ERROR\]/.test(l) && !/^\[ERROR\]\s*(->|$|Re-run|To see|For more|Help 1)/.test(l)).map((l) => l.replace(/^\[ERROR\]\s*/, ''));
+  if (errs.length) return errs.slice(0, 5).map((l) => l.slice(0, 300));
+  // No Maven output at all, e.g. the shell refused the command ("The command line is too long.")
+  return lines.slice(-3).map((l) => l.slice(0, 300));
+}
 import type { TestCase } from './maven.js';
 import { dependencyTrees } from './f0.js';
 import { MIGRATOR } from './f1.js';
@@ -137,13 +147,18 @@ const F6_9: StepExecutor = {
     const slot = ctx.knowledge.get<{ tests?: string[]; groups?: string[]; profile?: string }>('SMOKE_SUITE', { from: ctx.jump?.from, to: ctx.jump?.to });
     if (!slot) return { status: 'Blocked', summary: 'SMOKE_SUITE knowledge slot is not bound', actions: [{ title: 'Bind SMOKE_SUITE', reason: 'F6.9 runs the approved smoke/contract suite', owner: 'developer', instruction: 'Approve and lock a SMOKE_SUITE knowledge block (tests/groups/profile)', verification: 'sbu knowledge status', blocking: true }] };
     const extra = ['-Dsurefire.failIfNoSpecifiedTests=false', '-Dfailsafe.failIfNoSpecifiedTests=false'];
-    if (slot.tests?.length) extra.push(`-Dtest=${slot.tests.join(',')}`, `-Dit.test=${slot.tests.join(',')}`);
+    // A long class list does not fit on a Windows command line (cmd.exe stops at 8191 characters).
+    const sel = smokeSelection(slot.tests);
+    if (sel.tests) extra.push(`-Dtest=${sel.tests.join(',')}`, `-Dit.test=${sel.tests.join(',')}`);
     if (slot.groups?.length) extra.push(`-Dgroups=${slot.groups.join(',')}`);
     if (slot.profile) extra.push(`-P${slot.profile}`);
     const d = await runLifecycle(ctx, ['verify'], { jdk: ctx.args.jdk as number, extra });
-    const smoke = { slot, success: d.success, timedOut: d.timedOut, totals: d.tests.totals, failed: d.tests.cases.filter((c) => c.outcome === 'failed' || c.outcome === 'error').map((c) => c.id) };
+    const selection = sel.mode === 'list' ? `${sel.tests!.length} test class(es)` : sel.mode === 'patterns' ? `${slot.tests!.length} classes as ${sel.tests!.length} name pattern(s)` : 'whole test suite';
+    const smoke = { slot, selection: { mode: sel.mode, tests: sel.tests }, success: d.success, timedOut: d.timedOut, exitCode: d.exitCode, totals: d.tests.totals, failed: d.tests.cases.filter((c) => c.outcome === 'failed' || c.outcome === 'error').map((c) => c.id), buildErrors: d.success ? [] : buildErrorLines(d.log) };
     await ctx.artifact('smoke.json', smoke);
-    return lifecycleOutcome(d, 'smoke suite', { success: d.success, tests: d.tests.totals, executed: d.tests.totals.total });
+    const out = lifecycleOutcome(d, `smoke suite (${selection})`, { success: d.success, tests: d.tests.totals, executed: d.tests.totals.total, selection: sel.mode, reason: d.success ? undefined : smoke.buildErrors[0] });
+    if (!d.success && smoke.buildErrors.length && out.status === 'Passed') out.summary += `: ${smoke.buildErrors[0]}`;
+    return out;
   },
 };
 

@@ -37,14 +37,36 @@ export function draftToolingApproval(c: DraftContext): SlotDraft {
   };
 }
 
-const SMOKE_NAME = /(smoke|health|contextloads|sanity|application(tests?|it)|integration|it)$/i;
+// Case-insensitive smoke words; the IT suffix is matched case-sensitively below so that LimitTest/CreditTest are not smoke tests.
+const SMOKE_NAME = /(smoke|health|contextloads|sanity|application|integration)$/i;
+
+/** Longest -Dtest/-Dit.test value kept as a list of names; Windows cmd.exe refuses command lines over 8191 chars. */
+export const SMOKE_ARG_LIMIT = 2500;
+
+/** Surefire pattern that covers a smoke test class by its suffix (`*IntegrationTest`, `*IT`), else the name itself. */
+export function smokePattern(name: string): string {
+  const m = /(Smoke|Health|ContextLoads|Sanity|Application|Integration)(Tests?|IT|ITCase)$/.exec(name) ?? /(ITCase|IT)$/.exec(name);
+  return m ? `*${m[0]}` : name;
+}
+
+/**
+ * Test selection for the smoke run. A short list is passed as is; a long one is widened to suffix patterns
+ * (a superset: more tests run, never fewer); if that is still too long, the whole suite runs.
+ */
+export function smokeSelection(tests: string[] | undefined): { tests?: string[]; mode: 'list' | 'patterns' | 'all' } {
+  if (!tests?.length) return { mode: 'all' };
+  if (tests.join(',').length <= SMOKE_ARG_LIMIT) return { tests, mode: 'list' };
+  const patterns = [...new Set(tests.map(smokePattern))].sort();
+  return patterns.join(',').length <= SMOKE_ARG_LIMIT ? { tests: patterns, mode: 'patterns' } : { mode: 'all' };
+}
 
 /** Smoke suite: test classes whose names mark them as smoke/context/integration tests, else every test class. */
 export function draftSmokeSuite(c: DraftContext): SlotDraft {
   const classes = [...new Set(c.testFiles.filter((f) => /\.(java|kt)$/.test(f)).map((f) => f.split('/').pop()!.replace(/\.(java|kt)$/, '')).filter((n) => /(Test|Tests|IT|ITCase)$/.test(n)))].sort();
-  const smoke = classes.filter((n) => SMOKE_NAME.test(n.replace(/(Test|Tests|ITCase)$/, '')) || /ApplicationTests?$/.test(n));
-  const tests = smoke.length ? smoke : classes;
-  return { slot: 'SMOKE_SUITE', content: { tests }, sources: [smoke.length ? 'test classes named as smoke/context/integration tests' : `all ${classes.length} test classes of the project`] };
+  const smoke = classes.filter((n) => SMOKE_NAME.test(n.replace(/(Tests?|ITCase|IT)$/, '')) || /[a-z0-9](IT|ITCase)$/.test(n));
+  if (!smoke.length) return { slot: 'SMOKE_SUITE', content: { tests: [] }, sources: [`no smoke-named test class: the whole suite (${classes.length} test classes) is the smoke run`] };
+  const sel = smokeSelection(smoke);
+  return { slot: 'SMOKE_SUITE', content: { tests: sel.tests ?? [] }, sources: [`test classes named as smoke/context/integration tests${sel.mode === 'patterns' ? ` (${smoke.length} classes, written as name patterns)` : sel.mode === 'all' ? ` (${smoke.length} classes: the whole suite runs)` : ''}`] };
 }
 
 /** Environment order: environments named on the target's Confluence pages in their order, else the policy list. */

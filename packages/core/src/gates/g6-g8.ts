@@ -37,10 +37,10 @@ export const G6: Record<string, Ev> = {
   },
   'G6.5': (f) => {
     const p: string[] = [];
-    const s = stepData<{ success?: boolean; tests?: { failures: number; errors: number }; executed?: number }>(f, 'F6.9');
+    const s = stepData<{ success?: boolean; tests?: { failures: number; errors: number }; executed?: number; reason?: string }>(f, 'F6.9');
     if (!s) p.push(stepProblem(f, 'F6.9')!);
     else {
-      if (!s.success || (s.tests?.failures ?? 0) + (s.tests?.errors ?? 0) > 0) p.push('smoke suite failed');
+      if (!s.success || (s.tests?.failures ?? 0) + (s.tests?.errors ?? 0) > 0) p.push(`smoke suite failed${(s.tests?.failures ?? 0) + (s.tests?.errors ?? 0) > 0 ? ` (${(s.tests?.failures ?? 0) + (s.tests?.errors ?? 0)} failing test(s))` : s.reason ? ` (Maven: ${s.reason})` : ''}`);
       if (!s.executed) p.push('smoke suite selected no tests');
     }
     const perfStep = f.steps['F6.11'];

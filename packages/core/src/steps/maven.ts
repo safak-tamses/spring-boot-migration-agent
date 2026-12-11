@@ -1,5 +1,5 @@
 import * as path from 'node:path';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { SbuError } from '../errors.js';
 import type { Exec, RunResult } from '../exec.js';
 import type { LoadedPolicy } from '../policy/types.js';
@@ -47,9 +47,12 @@ export class Maven {
   }
 
   async lifecycle(goals: string[], opts: { jdk?: number; extra?: string[]; signal?: AbortSignal; modules?: string[] } = {}): Promise<LifecycleData> {
+    const started = Date.now();
     const res = await this.run([...goals, ...(opts.extra ?? [])], opts);
     const log = `${res.stdout}\n${res.stderr}`;
-    const tests = goals.some((g) => ['test', 'verify', 'install', 'package'].includes(g)) ? readTestReports(this.fs.root, opts.modules ?? ['']) : { totals: emptyTotals(), cases: [] };
+    // Only reports written by this run count: a run that fails before testing (or without `clean`) must not
+    // report the totals of an earlier run that are still in target/.
+    const tests = goals.some((g) => ['test', 'verify', 'install', 'package'].includes(g)) ? readTestReports(this.fs.root, opts.modules ?? [''], started) : { totals: emptyTotals(), cases: [] };
     return {
       goals, jdk: opts.jdk, exitCode: res.code, success: res.code === 0 && !res.timedOut && /BUILD SUCCESS/.test(log), timedOut: res.timedOut, durationMs: res.durationMs,
       compileErrors: parseCompileErrors(log, this.fs.root), warnings: parseWarnings(log, this.fs.root), tests, log, error: res.error,
@@ -85,13 +88,16 @@ export function parseWarnings(log: string, root: string): { file: string; line: 
   return out.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.message.localeCompare(b.message));
 }
 
-export function readTestReports(root: string, modules: string[]): { totals: TestTotals; cases: TestCase[] } {
+/** Test cases of the surefire/failsafe reports; with `since`, only report files written at or after that time (ms). */
+export function readTestReports(root: string, modules: string[], since?: number): { totals: TestTotals; cases: TestCase[] } {
   const cases = new Map<string, TestCase>();
   for (const mod of modules) {
     for (const dir of ['surefire-reports', 'failsafe-reports']) {
       const d = path.join(root, mod, 'target', dir);
       if (!existsSync(d)) continue;
       for (const f of readdirSync(d).filter((x) => /^TEST-.*\.xml$/.test(x)).sort()) {
+        // 2 s of slack for coarse file-system timestamps
+        if (since !== undefined) { try { if (statSync(path.join(d, f)).mtimeMs < since - 2000) continue; } catch { continue; } }
         let suite;
         try { suite = parseXml(readFileSync(path.join(d, f), 'utf8')); } catch { continue; }
         const suites = suite.name === 'testsuites' ? childrenNamed(suite, 'testsuite') : [suite];
