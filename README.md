@@ -43,6 +43,10 @@ The current version is checked two ways, and the upgrade changes it where it is 
    version follows Boot (e.g. `3.4.5-LIV-112`) cannot be derived and become a to-do for the developer. A company parent
    whose version does not follow Boot is refused before the target choice.
 
+An upgrade planned by an older agent version cannot be continued (its steps and gates no longer match). The next run
+starts it over by itself: the old work branch is kept as `upgrade/spring-boot-<v>-abandoned-N` and its evidence is
+archived; only uncommitted changes of your own stop this (commit or discard them first).
+
 ## The policy
 
 The policy is embedded in the agent; only the **Maven installation directory** and a **JDK 17+ directory** are yours.

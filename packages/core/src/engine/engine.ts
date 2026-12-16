@@ -157,7 +157,15 @@ export class Engine {
     let plan = await this.plan();
     if (plan) {
       const stale = await this.staleness(plan);
-      if (stale.length) return this.blocked('J0/F0', undefined, `plan is stale: ${stale.join('; ')}`, [{ title: 'Plan is stale', reason: stale.join('; '), owner: 'developer', instruction: 'Revert the change, or restart F0 to re-baseline (only possible before the work branch exists)', verification: 'sbu status shows a current plan', blocking: true }]);
+      if (stale.length) {
+        // A plan locked by another agent version or policy cannot be continued: its steps and gates no longer match.
+        // Starting over is the only way on, so it happens without a question; nothing is lost (the work branch is kept
+        // as <work>-abandoned-N, the evidence is archived). Local changes must be committed or discarded first.
+        const dirty = await this.s.git.dirty();
+        if (dirty.length) return this.blocked('J0/F0', undefined, `the upgrade was planned by an older agent (${stale.join('; ')}) and must start over, but the working tree has changes`, [{ title: 'Start the upgrade over', reason: stale.join('; '), owner: 'developer', location: dirty.slice(0, 5).join(', '), instruction: 'Commit or discard the local changes, then run again: the agent starts over by itself (the old work branch is kept as -abandoned-N)', verification: 'the run starts at F0', blocking: true }]);
+        const r = await this.startOver(`plan made by an older agent or policy: ${stale.join('; ')}`, 'agent');
+        this.emit({ type: 'warning', message: `The upgrade was planned by an older agent (${stale.join('; ')}); started over from F0${r.abandonedBranch ? `, old work branch kept as ${r.abandonedBranch}` : ''}.` });
+      }
     }
     for (let guard = 0; guard < 500; guard++) {
       plan = await this.plan();
@@ -579,7 +587,8 @@ export class Engine {
         const files = this.s.fs.exists(RUNTIME_DIR) ? (await p.readdir(root, { recursive: true, withFileTypes: true })).filter((d) => d.isFile()).map((d) => path.join(d.parentPath, d.name)) : [];
         const saved = new Map<string, Buffer>();
         for (const f of files) saved.set(f, await p.readFile(f));
-        await git.checkout(base);
+        // Only runtime files can differ here (dirty() above excludes them and is empty); they were saved just now.
+        await git.checkout(base, { force: true });
         for (const [f, buf] of saved) { try { await p.access(f); } catch { await p.mkdir(path.dirname(f), { recursive: true }); await p.writeFile(f, buf); } }
       }
       abandonedBranch = `${work}-abandoned-${n}`;

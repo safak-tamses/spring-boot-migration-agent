@@ -165,7 +165,9 @@ export async function measureDependencyRules(ctx: StepContext, trees: Record<str
       if (g === 'org.springframework' && framework && d.version !== framework) v.push({ rule: 'D2', ga: d.ga, version: d.version, module: mod, detail: `BOM manages ${framework}` });
       if (d.ga === CLOUD_BOM && jump.cloud && d.version !== jump.cloud.version) v.push({ rule: 'D3', ga: d.ga, version: d.version, module: mod, detail: `expected train ${jump.cloud.version}` });
       if (jump.banned.length && matchesAny(d.ga, jump.banned)) v.push({ rule: 'D4', ga: d.ga, version: d.version, module: mod, detail: 'banned by policy' });
-      if (compareMinors(jump.to, '3.0') >= 0 && /^javax\.(servlet|persistence|validation|transaction|ws\.rs|annotation):|^javax\.xml\.bind:jaxb-api$/.test(d.ga)) v.push({ rule: 'D4', ga: d.ga, version: d.version, module: mod, detail: 'javax EE artifact on a Jakarta platform' });
+      // Only the jump onto Jakarta (from 2.x) moves javax EE APIs; a project already on Boot 3 that still carries one
+      // (usually through a library) is not a migration regression.
+      if (compareMinors(jump.from, '3.0') < 0 && compareMinors(jump.to, '3.0') >= 0 && /^javax\.(servlet|persistence|validation|transaction|ws\.rs|annotation):|^javax\.xml\.bind:jaxb-api$/.test(d.ga)) v.push({ rule: 'D4', ga: d.ga, version: d.version, module: mod, detail: 'javax EE artifact on a Jakarta platform' });
       if ((g!.startsWith('org.springframework') || corporate.some((c) => g === c || g!.startsWith(`${c}.`)))) {
         const set = versionsByGa.get(d.ga) ?? new Set();
         set.add(d.version);

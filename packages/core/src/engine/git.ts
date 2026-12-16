@@ -47,7 +47,8 @@ export class GitOps {
       .filter((p) => opts.includeRuntime || !(p === RUNTIME_DIR || p.startsWith(`${RUNTIME_DIR}/`)));
   }
 
-  async checkout(branch: string): Promise<void> { await this.git(['checkout', '-q', branch]); }
+  /** `force` drops local edits of tracked files: only for callers that checked that just agent runtime files changed. */
+  async checkout(branch: string, opts: { force?: boolean } = {}): Promise<void> { await this.git(['checkout', '-q', ...(opts.force ? ['-f'] : []), branch]); }
   async renameBranch(from: string, to: string): Promise<void> { await this.git(['branch', '-m', from, to]); }
   async createBranch(name: string, from: string): Promise<void> { await this.git(['checkout', '-q', '-b', name, from]); }
   async branchAt(name: string, sha: string): Promise<void> { await this.git(['branch', '-f', name, sha]); }

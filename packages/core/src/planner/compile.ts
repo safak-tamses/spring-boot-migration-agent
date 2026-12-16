@@ -9,7 +9,8 @@ import { deriveJumps } from './jumps.js';
 import { neededJavaReleases, neededPolicyPaths, unresolvedPaths } from './needed.js';
 import type { JumpFacts, PlanContext, PlannedPhase, UpgradePlan } from './types.js';
 
-export const ENGINE_VERSION = '1.0.0';
+/** Bumped whenever planning changes meaning (1.0.4: company parents); older locked plans are started over. */
+export const ENGINE_VERSION = '1.0.4';
 
 export function planPhase(ctx: PlanContext, runbook: Runbook, registry: Registry, jumpId: string, phase: PhaseId, jump?: JumpFacts): PlannedPhase {
   const rbPhase = runbook.phases.find((p) => p.id === phase)!;
