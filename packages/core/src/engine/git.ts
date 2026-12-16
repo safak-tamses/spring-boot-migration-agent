@@ -2,6 +2,8 @@ import { SbuError } from '../errors.js';
 import type { Exec } from '../exec.js';
 import { RUNTIME_DIR } from './paths.js';
 
+export const IDENTITY_MISSING = 'git user.name and user.email are not set: the agent commits as you';
+
 export interface CommitInfo { sha: string; subject: string; kind?: string; step?: string }
 
 /** Git boundary. No push, no stash, no PR: those stay with the developer (R12). */
@@ -27,6 +29,13 @@ export class GitOps {
   }
 
   async head(): Promise<string> { return this.git(['rev-parse', 'HEAD']); }
+
+  /** The developer's git identity (user.name and user.email from the repository or global config), if both are set. */
+  async identity(): Promise<{ name: string; email: string } | undefined> {
+    const name = await this.git(['config', '--get', 'user.name'], true);
+    const email = await this.git(['config', '--get', 'user.email'], true);
+    return name && email ? { name, email } : undefined;
+  }
 
   /** Local branch names, sorted. */
   async localBranches(): Promise<string[]> {
@@ -64,8 +73,10 @@ export class GitOps {
     }
     const staged = await this.git(['diff', '--cached', '--name-only']);
     if (!staged) return undefined;
-    // Engine commits are local checkpoints: no signing prompts, hooks or identity requirements may block them.
-    await this.git(['-c', 'user.name=Spring Upgrade Agent', '-c', 'user.email=sbu@localhost', '-c', 'commit.gpgsign=false', '-c', 'user.useConfigOnly=false', '-c', 'core.safecrlf=false', 'commit', '-q', '--no-verify', '--no-gpg-sign', '-m', message]);
+    // The developer is author and committer (company servers accept only pushes of one's own commits);
+    // no signing prompts or local hooks may block these checkpoints.
+    if (!(await this.identity())) throw new SbuError('GIT', IDENTITY_MISSING);
+    await this.git(['-c', 'commit.gpgsign=false', '-c', 'core.safecrlf=false', 'commit', '-q', '--no-verify', '--no-gpg-sign', '-m', message]);
     return this.head();
   }
 

@@ -42,7 +42,7 @@ java: { required: { "3.0": 17 }, jdkHomes: { "17": "${root}-jdk" } }
 tools: { rewrite: { plugin: "6.46.1", recipes: { "3.3->3.4": { recipe: "R", artifacts: ["org.openrewrite.recipe:rewrite-spring:6.37.1"] } } } }
 `);
   const git = (...a: string[]) => execFileSync('git', a, { cwd: root, stdio: 'ignore' });
-  git('init', '-q', '-b', 'main'); git('add', '-A'); git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'init');
+  git('init', '-q', '-b', 'main'); git('config', 'user.name', 't'); git('config', 'user.email', 't@t'); git('add', '-A'); git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'init');
   if (opts.hostileGit) {
     // corporate-style repository settings that must not break engine commits
     git('config', 'commit.gpgsign', 'true'); git('config', 'gpg.program', 'false');

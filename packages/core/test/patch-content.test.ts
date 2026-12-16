@@ -30,7 +30,7 @@ const DRY = `diff --git a/pom.xml b/pom.xml
 function repo() {
   const root = mkdtempSync(path.join(tmpdir(), 'sbu-pc-'));
   const git = (...a: string[]) => execFileSync('git', a, { cwd: root, stdio: 'ignore' });
-  git('init', '-q', '-b', 'main');
+  git('init', '-q', '-b', 'main'); git('config', 'user.name', 't'); git('config', 'user.email', 't@t');
   writeFileSync(path.join(root, 'pom.xml'), BASE);
   git('add', '-A'); git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'base');
   writeFileSync(path.join(root, 'pom.xml'), AFTER);

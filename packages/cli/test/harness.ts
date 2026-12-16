@@ -85,7 +85,7 @@ export function project(opts: { boot?: string; pom?: string; policy?: (jdk: stri
   if (opts.policy !== undefined || !opts.gradle) writeFileSync(path.join(root, 'policy.yaml'), (opts.policy ?? ((j) => policyYaml(j)))(jdk));
   writeFileSync(path.join(root, '.gitignore'), 'target/\n');
   const git = (...a: string[]) => execFileSync('git', a, { cwd: root, stdio: 'ignore' });
-  git('init', '-q', '-b', 'main');
+  git('init', '-q', '-b', 'main'); git('config', 'user.name', 't'); git('config', 'user.email', 't@t');
   git('add', '-A');
   git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'init');
   return root;

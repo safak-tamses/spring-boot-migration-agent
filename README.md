@@ -71,6 +71,10 @@ only for the paths (once), the base branch, the target version, the **work item*
   the branch is created. Terminal: `sbu inputs --work-item COMPASS-1234`; VS Code: *Set work item for commits…*.
 - **Branch name**: proposed as `upgrade/spring-boot-<target>-<work item>`; any valid name that does not exist yet
   (`sbu inputs --work-branch <name>`).
+- **Commit identity**: agent commits are made as you (`git config user.name` / `user.email`, author and committer),
+  so servers that accept only pushes of your own commits take them. Without an identity the run stops before any
+  commit. Commits made by agents before 1.0.7 (`Spring Upgrade Agent <sbu@localhost>`) can be re-authored on the
+  work branch with `git rebase -r <base-branch> --exec "git commit --amend --no-edit --no-verify --reset-author"`.
 
 A run stops for the developer only when something must be done by
 hand, e.g. compile errors OpenRewrite could not fix or failing tests. Optional: `sbu inputs --local-start yes` (or

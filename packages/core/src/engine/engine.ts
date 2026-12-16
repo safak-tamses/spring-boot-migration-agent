@@ -19,7 +19,7 @@ import { measureEnvironment } from '../steps/env.js';
 import { ALL_EXECUTORS, executorMap } from '../steps/index.js';
 import type { StepContext, StepExecutor, StepServices } from '../steps/context.js';
 import { shortId } from '../util/hash.js';
-import { commitMessage } from './git.js';
+import { commitMessage, IDENTITY_MISSING } from './git.js';
 import { EMBEDDED_POLICY_SOURCE } from '../policy/embedded.js';
 import { EvidenceStore } from './evidence.js';
 import { LOCK_FILES, PATHS, POLICY_IGNORE, RUNTIME_DIR, RUNTIME_GITIGNORE, evidenceDir, phaseSequence } from './paths.js';
@@ -245,6 +245,7 @@ export class Engine {
     const key = planned.key;
     const branch = await git.currentBranch();
     if (!branch) return this.blocked(key, undefined, 'detached HEAD: check out the base branch', [{ title: 'Detached HEAD', reason: 'the engine needs a branch', owner: 'developer', instruction: 'git checkout <base-branch>', verification: 'sbu run', blocking: true }]);
+    if (!(await git.identity())) return this.blocked(key, undefined, IDENTITY_MISSING, [{ title: 'Set your git identity', reason: 'agent commits carry your name and email as author and committer; servers that accept only your own commits refuse any other', owner: 'developer', instruction: 'git config --global user.name "Your Name" && git config --global user.email you@company.com', verification: 'sbu run', blocking: true }]);
     if (planned.phase === 'F0') {
       const dirty = await git.dirty();
       if (dirty.length) return this.blocked(key, undefined, `working tree is not clean (${dirty.slice(0, 5).join(', ')})`, [{ title: 'Commit or discard local changes', reason: 'the baseline must be measured on a clean tree (R12: no automatic stash)', owner: 'developer', location: dirty[0], instruction: 'Commit or discard your changes yourself, then sbu run', verification: 'git status is clean', blocking: true }]);
