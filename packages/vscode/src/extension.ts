@@ -4,9 +4,6 @@ import * as path from 'node:path';
 import { describeTarget, MANAGED_POLICY, PATHS, readUserInputs, writeUserInputs, type UserInputsPatch } from '@spring-upgrade/core';
 import { checkJavaHome, checkMavenHome, chooseTarget, detectJavaHome, detectMavenHome, managedPolicyPaths, openEngine, upgradeChoices, writeManagedPolicy } from '@spring-upgrade/core/node';
 import { Controller } from './controller.js';
-import { ActionsProvider, ApprovalsProvider, WorkProvider } from './views.js';
-import { Dashboard } from './dashboard.js';
-import { registerChat } from './chat.js';
 
 /** A Maven root is a workspace folder with its own root pom.xml (nested fixture POMs do not count). */
 function findRepo(): string | undefined {
@@ -26,24 +23,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   if (!root) { output.appendLine('No Maven project (root pom.xml) in the workspace.'); return; }
   const controller = new Controller(root, configuredPolicy(), output);
   context.subscriptions.push(controller);
-
-  const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
-  status.command = 'springUpgrade.dashboard.focus';
-  context.subscriptions.push(status);
-  controller.onDidChange(() => {
-    const r = controller.snapshot.report;
-    status.text = `$(arrow-up) Boot ${r?.source?.version ?? '?'}→${r?.target?.pin ?? r?.target?.minor ?? '?'} ${controller.snapshot.running ? '$(sync~spin)' : r?.result ?? ''}`;
-    status.tooltip = controller.snapshot.error ?? controller.snapshot.next;
-    status.show();
-  });
-
-  context.subscriptions.push(
-    vscode.window.registerWebviewViewProvider('springUpgrade.dashboard', new Dashboard(controller)),
-    vscode.window.registerTreeDataProvider('springUpgrade.work', new WorkProvider(controller)),
-    vscode.window.registerTreeDataProvider('springUpgrade.actions', new ActionsProvider(controller)),
-    vscode.window.registerTreeDataProvider('springUpgrade.approvals', new ApprovalsProvider(controller)),
-  );
-  if (typeof (vscode as { chat?: unknown }).chat === 'object') context.subscriptions.push(registerChat(controller));
 
   const cmd = (id: string, fn: (...a: never[]) => unknown) => context.subscriptions.push(vscode.commands.registerCommand(id, async (...a: never[]) => {
     try { await fn(...a); } catch (e) { vscode.window.showErrorMessage(`Spring Upgrade: ${(e as Error).message}`); }
@@ -69,7 +48,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     if (!javaHome) return false;
     const file = writeManagedPolicy(root, { mavenHome, javaHome });
     output.appendLine(`Policy written to ${path.relative(root, file)} (Maven ${mavenHome}, JDK ${javaHome}); it is git-ignored.`);
-    await controller.refresh();
     return true;
   };
 
@@ -116,12 +94,27 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     if (!(await askPaths(false))) return;
     const c = await controller.compose();
     if (c.fs.exists(PATHS.planLock)) { vscode.window.showWarningMessage('Spring Upgrade: an upgrade is already planned; its target cannot change (restart J0/F0 before the work branch exists to choose again).'); return; }
-    if (await pickTarget()) await controller.refresh();
+    await pickTarget();
   });
   cmd('sbu.run', () => controller.run({ kind: 'end' }));
   cmd('sbu.runNext', () => controller.run({ kind: 'next' }));
   cmd('sbu.cancel', () => controller.cancel());
-  cmd('sbu.refresh', () => controller.refresh());
+  cmd('sbu.status', async () => {
+    await controller.refresh();
+    const { report: r, approvals, error, next } = controller.snapshot;
+    const lines = [`── Spring Upgrade status (${new Date().toLocaleTimeString()}) ──`];
+    if (error) lines.push(`error: ${error}`);
+    if (r) {
+      lines.push(`Boot ${r.source?.version ?? '?'} → ${r.target?.pin ?? r.target?.minor ?? '?'} · result: ${r.result}`);
+      for (const ph of r.phases ?? []) lines.push(`  ${ph.status === 'Passed' ? '✓' : ph.status === 'Failed' ? '⛔' : ph.status === 'NotApplicable' ? '–' : '·'} ${ph.key} ${ph.status}`);
+    } else lines.push('No upgrade yet: run "Spring Upgrade: Start upgrade…".');
+    if (next) lines.push(`next: ${next}`);
+    const pending = approvals.filter((a) => a.status === 'pending');
+    for (const a of pending) lines.push(`waiting for you: ${a.title} (Spring Upgrade: Approve… / Reject…)`);
+    for (const a of r?.developerActions ?? []) lines.push(`to do: ${a.title} — ${a.instruction}`);
+    output.appendLine(lines.join('\n'));
+    output.show(true);
+  });
   cmd('sbu.openPolicy', async () => {
     const c = await controller.compose();
     await vscode.window.showTextDocument(vscode.Uri.file(c.policy.path));
@@ -137,55 +130,42 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     patch.localStart = { possible: ls.v };
     if (ls.v) patch.localStart.healthUrl = (await vscode.window.showInputBox({ prompt: 'Health URL', value: ui.localStart?.healthUrl ?? c.policy.policy.build?.startup?.healthUrl ?? 'http://localhost:8080/actuator/health' })) || undefined;
     await writeUserInputs(c.fs, c.policy.policy, { ...patch, decidedBy: controller.decider });
-    await controller.refresh();
   });
   const approvalById = (id: string) => controller.snapshot.approvals.find((a) => a.id === id);
   const pickApproval = async (arg?: unknown) => {
-    const fromItem = arg && typeof arg === 'object' && 'command' in (arg as object) ? ((arg as { command?: { arguments?: string[] } }).command?.arguments?.[0]) : typeof arg === 'string' ? arg : undefined;
-    if (fromItem) return approvalById(fromItem);
+    await controller.refresh();
+    if (typeof arg === 'string') return approvalById(arg);
     const pending = controller.snapshot.approvals.filter((a) => a.status === 'pending');
-    const p = await vscode.window.showQuickPick(pending.map((a) => ({ label: a.title, description: `${a.kind} · ${a.ref}`, a })), { title: 'Waiting for your decision' });
+    if (!pending.length) { vscode.window.showInformationMessage('Spring Upgrade: nothing is waiting for your decision.'); return undefined; }
+    const p = await vscode.window.showQuickPick(pending.map((a) => ({ label: a.title, description: `${a.kind} · ${a.ref}`, detail: a.details?.split('\n')[0], a })), { title: 'Waiting for your decision' });
     return p?.a;
   };
   cmd('sbu.approve', async (arg?: never) => { const a = await pickApproval(arg); if (a) await controller.decide(a, 'approved'); });
   cmd('sbu.reject', async (arg?: never) => { const a = await pickApproval(arg); if (a) await controller.decide(a, 'rejected'); });
-  cmd('sbu.showApproval', async (id: never) => {
-    const a = approvalById(id);
-    if (!a) return;
-    const doc = await vscode.workspace.openTextDocument({ language: 'markdown', content: `# ${a.title}\n\n- id: \`${a.id}\`\n- kind: ${a.kind}\n- ref: ${a.ref}\n- status: ${a.status}${a.decidedBy ? ` by ${a.decidedBy}` : ''}\n${(a.required ?? []).map((f) => `- required: **${f.name}** — ${f.description}`).join('\n')}\n\n\`\`\`\n${a.details ?? ''}\n\`\`\`\n` });
-    await vscode.window.showTextDocument(doc, { preview: true });
-  });
   cmd('sbu.restartPhase', async () => {
+    await controller.refresh();
     const failed = (controller.snapshot.report?.phases ?? []).filter((p) => p.status === 'Failed');
     if (!failed.length) { vscode.window.showInformationMessage('No failed (STOPped) phase.'); return; }
     const p = await vscode.window.showQuickPick(failed.map((x) => x.key), { title: 'Restart which phase?' });
     const reason = p && (await vscode.window.showInputBox({ prompt: `Reason for restarting ${p}`, validateInput: (v) => (v ? undefined : 'required') }));
     if (!p || !reason) return;
     await (await openEngine(await controller.compose())).restartPhase(p, reason, controller.decider);
-    await controller.refresh();
+    output.appendLine(`${p} restarted: ${reason}`);
   });
   cmd('sbu.recover', async () => {
     const ok = await vscode.window.showWarningMessage('Discard all uncommitted changes on the work branch?', { modal: true }, 'Discard');
     if (!ok) return;
     const d = await (await openEngine(await controller.compose())).recover();
     vscode.window.showInformationMessage(`Discarded ${d.length} path(s).`);
-    await controller.refresh();
   });
 
-  let timer: NodeJS.Timeout | undefined;
-  const debounce = () => { if (timer) clearTimeout(timer); timer = setTimeout(() => void controller.refresh(), 400); };
-  for (const glob of ['**/pom.xml', '.spring-upgrade/**/*.json', '.spring-upgrade/policy/*.yaml']) {
-    const w = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(root, glob));
-    w.onDidChange(debounce); w.onDidCreate(debounce); w.onDidDelete(debounce);
-    context.subscriptions.push(w);
-  }
-  context.subscriptions.push(vscode.workspace.onDidChangeConfiguration((e) => { if (e.affectsConfiguration('sbu')) { controller.policyPath = configuredPolicy(); debounce(); } }));
+  context.subscriptions.push(vscode.workspace.onDidChangeConfiguration((e) => { if (e.affectsConfiguration('sbu.policyPath')) controller.policyPath = configuredPolicy(); }));
 
   // First start in this project: the only setup question (Maven and JDK paths), then the target choice and the run.
   if (!configuredPolicy() && !existsSync(path.join(root, MANAGED_POLICY))) {
     output.appendLine('No policy yet: asking for the Maven and JDK paths.');
     void vscode.commands.executeCommand('sbu.start');
-  } else await controller.refresh();
+  } else output.appendLine('Ctrl+Shift+P → "Spring Upgrade: Start upgrade…" to pick a target or continue the upgrade.');
 }
 
 export function deactivate(): void { /* Controller.dispose cancels an active run */ }

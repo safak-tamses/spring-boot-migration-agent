@@ -6,16 +6,16 @@ import { vscodeProvider } from './lm.js';
 
 export interface Snapshot { report?: UpgradeReport; approvals: Approval[]; error?: string; running: boolean; planHash?: string; next?: string; model: string }
 
+/** No views: progress goes to the Spring Upgrade output channel, questions come from the command palette. */
+
 /** Owns the core runtime for one repository; one mutating run at a time; never approves anything itself. */
 export class Controller implements vscode.Disposable {
-  private readonly changed = new vscode.EventEmitter<void>();
-  readonly onDidChange = this.changed.event;
   private abort?: AbortController;
   snapshot: Snapshot = { approvals: [], running: false, model: 'off' };
 
   constructor(readonly root: string, public policyPath: string | undefined, readonly output: vscode.OutputChannel) {}
 
-  dispose(): void { this.cancel(); this.changed.dispose(); }
+  dispose(): void { this.cancel(); }
 
   async compose(): Promise<Composed> {
     const cfg = vscode.workspace.getConfiguration('sbu');
@@ -49,14 +49,12 @@ export class Controller implements vscode.Disposable {
     } catch (e) {
       this.snapshot = { ...this.snapshot, error: (e as Error).message, running: !!this.abort };
     }
-    this.changed.fire();
   }
 
   async run(until: RunUntil): Promise<RunResult | undefined> {
     if (this.abort) { vscode.window.showWarningMessage('An upgrade run is already active in this window.'); return undefined; }
     this.abort = new AbortController();
     this.snapshot.running = true;
-    this.changed.fire();
     this.output.show(true);
     try {
       const c = await this.compose();
@@ -67,7 +65,8 @@ export class Controller implements vscode.Disposable {
       this.output.appendLine(`${r.outcome.toUpperCase()}: ${r.message}`);
       for (const a of r.actions) this.output.appendLine(`  ⛔ ${a.title} — ${a.instruction}`);
       const msg = `Spring Upgrade: ${r.outcome} — ${r.message}`;
-      if (EXIT_CODES[r.outcome] === 0) vscode.window.showInformationMessage(msg); else vscode.window.showWarningMessage(msg, 'Show work list').then((x) => { if (x) vscode.commands.executeCommand(r.actions.some((a) => a.approvalId) ? 'springUpgrade.approvals.focus' : 'springUpgrade.actions.focus'); });
+      if (EXIT_CODES[r.outcome] === 0) vscode.window.showInformationMessage(msg, 'Open report').then((x) => { if (x) vscode.commands.executeCommand('sbu.openReport'); });
+      else vscode.window.showWarningMessage(msg, 'Show output', 'Open todo').then((x) => { if (x === 'Show output') this.output.show(); else if (x) vscode.commands.executeCommand('sbu.openTodo'); });
       return r;
     } catch (e) {
       this.output.appendLine(`error: ${(e as Error).message}`);
@@ -93,12 +92,6 @@ export class Controller implements vscode.Disposable {
     const c = await this.compose();
     await c.approvals.decide(a.id, decision, { by: this.decider, note, data });
     await this.refresh();
-  }
-
-  usage(): string {
-    const m = this.snapshot.report?.models;
-    if (!m) return '-';
-    return `${m.calls} calls · ${m.inputTokens}/${m.outputTokens} tokens${m.cost !== undefined ? ` · $${m.cost.toFixed(4)}` : ''}`;
   }
 
   file(rel: string): vscode.Uri { return vscode.Uri.file(path.join(this.root, rel)); }

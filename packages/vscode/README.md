@@ -1,16 +1,18 @@
 # Spring Upgrade Agent for VS Code
 
 Deterministic Spring Boot upgrades from a policy embedded in the extension and OpenRewrite — no Confluence, no
-Artifactory, no model.
+Artifactory, no model, and no views: everything runs from the command palette (Ctrl+Shift+P / Cmd+Shift+P →
+*Spring Upgrade: …*), progress goes to the *Spring Upgrade* output channel.
 
 - **First start:** asks for the Maven installation directory and a JDK 17+ directory, writes them into the embedded
   policy at `.spring-upgrade/policy/policy.yaml` (git-ignored, never committed), then lists the standard versions above
   the project's version (2.7.11, 3.1.5, 3.2.5, 3.3.2, 3.4.5, 3.5.8, 3.5.16, 4.1.1). Pick one and the upgrade runs.
-- **Dashboard** (Activity Bar → Spring Upgrade): source/target, jumps, next step, plan hash; Start / Next step / Pause;
-  *Target…*, *Maven / JDK paths…*, policy and report.
-- **Views:** work list (phases, steps, gates), developer actions (what you must fix by hand), and the decisions that
-  wait for you (only real choices; everything else is recorded by the policy).
-- **@springup** chat participant: read-only (`/status`, `/todo`, `/actions`, `/whyBlocked`, `/explain`, `/guide`, `/versions`).
+- **Spring Upgrade: Start upgrade…** — the same flow later; an upgrade already started simply continues.
+- **Spring Upgrade: Show status** — source/target, phases, next step and anything you must do, in the output channel.
+- **Run / resume, Run next step, Pause / cancel, Select target version…, Set Maven and JDK paths…, Approve…/Reject…
+  (only real choices), Open report/todo/policy, Restart failed phase…, Recover interrupted step…**
+
+The same upgrade runs from a terminal with the `sbu` CLI (`sbu wizard`, or `sbu init`, `sbu target`, `sbu run`).
 
 Requires a trusted workspace with a root `pom.xml`, Git, Maven and a JDK 17+. Push, PR creation, CI and deployment stay
 with the developer.

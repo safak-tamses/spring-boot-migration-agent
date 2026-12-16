@@ -1,7 +1,7 @@
 {
   "name": "spring-upgrade-agent",
   "displayName": "Spring Upgrade Agent",
-  "description": "Deterministic Spring Boot upgrades from an embedded policy and OpenRewrite: pick a standard version, the agent does the rest.",
+  "description": "Deterministic Spring Boot upgrades from an embedded policy and OpenRewrite, run from the command palette: pick a standard version, the agent does the rest.",
   "version": "1.0.0",
   "publisher": "spring-upgrade",
   "private": true,
@@ -24,66 +24,31 @@
     }
   },
   "contributes": {
-    "viewsContainers": {
-      "activitybar": [
-        {
-          "id": "springUpgrade",
-          "title": "Spring Upgrade",
-          "icon": "media/icon.svg"
-        }
-      ]
-    },
-    "views": {
-      "springUpgrade": [
-        {
-          "id": "springUpgrade.dashboard",
-          "name": "Dashboard",
-          "type": "webview"
-        },
-        {
-          "id": "springUpgrade.work",
-          "name": "Work list"
-        },
-        {
-          "id": "springUpgrade.actions",
-          "name": "Developer actions"
-        },
-        {
-          "id": "springUpgrade.approvals",
-          "name": "Waiting for you"
-        }
-      ]
-    },
     "commands": [
       {
         "command": "sbu.start",
         "title": "Start upgrade…",
-        "category": "Spring Upgrade",
-        "icon": "$(play)"
+        "category": "Spring Upgrade"
+      },
+      {
+        "command": "sbu.status",
+        "title": "Show status",
+        "category": "Spring Upgrade"
       },
       {
         "command": "sbu.run",
         "title": "Run / resume",
-        "category": "Spring Upgrade",
-        "icon": "$(debug-continue)"
+        "category": "Spring Upgrade"
       },
       {
         "command": "sbu.runNext",
         "title": "Run next step",
-        "category": "Spring Upgrade",
-        "icon": "$(debug-step-over)"
+        "category": "Spring Upgrade"
       },
       {
         "command": "sbu.cancel",
         "title": "Pause / cancel",
-        "category": "Spring Upgrade",
-        "icon": "$(debug-stop)"
-      },
-      {
-        "command": "sbu.refresh",
-        "title": "Refresh",
-        "category": "Spring Upgrade",
-        "icon": "$(refresh)"
+        "category": "Spring Upgrade"
       },
       {
         "command": "sbu.selectTarget",
@@ -118,18 +83,11 @@
       {
         "command": "sbu.approve",
         "title": "Approve…",
-        "category": "Spring Upgrade",
-        "icon": "$(check)"
+        "category": "Spring Upgrade"
       },
       {
         "command": "sbu.reject",
         "title": "Reject…",
-        "category": "Spring Upgrade",
-        "icon": "$(close)"
-      },
-      {
-        "command": "sbu.showApproval",
-        "title": "Show decision details",
         "category": "Spring Upgrade"
       },
       {
@@ -144,38 +102,66 @@
       }
     ],
     "menus": {
-      "view/title": [
+      "commandPalette": [
         {
           "command": "sbu.start",
-          "when": "view == springUpgrade.dashboard",
-          "group": "navigation@0"
+          "when": "workspaceFolderCount > 0"
+        },
+        {
+          "command": "sbu.status",
+          "when": "workspaceFolderCount > 0"
+        },
+        {
+          "command": "sbu.run",
+          "when": "workspaceFolderCount > 0"
         },
         {
           "command": "sbu.runNext",
-          "when": "view == springUpgrade.dashboard",
-          "group": "navigation@1"
+          "when": "workspaceFolderCount > 0"
         },
         {
           "command": "sbu.cancel",
-          "when": "view == springUpgrade.dashboard",
-          "group": "navigation@2"
+          "when": "workspaceFolderCount > 0"
         },
         {
-          "command": "sbu.refresh",
-          "when": "view == springUpgrade.dashboard",
-          "group": "navigation@3"
-        }
-      ],
-      "view/item/context": [
+          "command": "sbu.selectTarget",
+          "when": "workspaceFolderCount > 0"
+        },
+        {
+          "command": "sbu.configurePaths",
+          "when": "workspaceFolderCount > 0"
+        },
+        {
+          "command": "sbu.setInputs",
+          "when": "workspaceFolderCount > 0"
+        },
+        {
+          "command": "sbu.openPolicy",
+          "when": "workspaceFolderCount > 0"
+        },
+        {
+          "command": "sbu.openReport",
+          "when": "workspaceFolderCount > 0"
+        },
+        {
+          "command": "sbu.openTodo",
+          "when": "workspaceFolderCount > 0"
+        },
         {
           "command": "sbu.approve",
-          "when": "view == springUpgrade.approvals && viewItem == pending",
-          "group": "inline@1"
+          "when": "workspaceFolderCount > 0"
         },
         {
           "command": "sbu.reject",
-          "when": "view == springUpgrade.approvals && viewItem == pending",
-          "group": "inline@2"
+          "when": "workspaceFolderCount > 0"
+        },
+        {
+          "command": "sbu.restartPhase",
+          "when": "workspaceFolderCount > 0"
+        },
+        {
+          "command": "sbu.recover",
+          "when": "workspaceFolderCount > 0"
         }
       ]
     },
@@ -220,50 +206,7 @@
           "description": "Identity recorded for approvals (default: OS user)."
         }
       }
-    },
-    "chatParticipants": [
-      {
-        "id": "spring-upgrade.springup",
-        "name": "springup",
-        "fullName": "Spring Upgrade",
-        "description": "Read-only questions about the upgrade state",
-        "isSticky": false,
-        "commands": [
-          {
-            "name": "status",
-            "description": "Upgrade status and next step"
-          },
-          {
-            "name": "todo",
-            "description": "Work list"
-          },
-          {
-            "name": "actions",
-            "description": "Developer actions"
-          },
-          {
-            "name": "whyBlocked",
-            "description": "Why is the run blocked?"
-          },
-          {
-            "name": "explain",
-            "description": "Explain the report"
-          },
-          {
-            "name": "guide",
-            "description": "Guidance for an action"
-          },
-          {
-            "name": "cost",
-            "description": "Model usage and cost"
-          },
-          {
-            "name": "versions",
-            "description": "Jumps and versions of the plan"
-          }
-        ]
-      }
-    ]
+    }
   },
   "scripts": {
     "bundle": "node build.mjs",

@@ -8,7 +8,7 @@ every version, and the developer makes one decision: the version to upgrade to.
 |---|---|
 | `packages/core` (`@spring-upgrade/core`) | Embedded policy, POM/reactor inspection, target selection, planner (policy jumps J1…Jn), registry (61 steps, 37 gates, 38 checklist items), executors, engine (Git, evidence, approvals, gate attempts, rollback), report. |
 | `packages/cli` (`sbu`) | Command-line interface, including **`sbu wizard`**. |
-| `packages/vscode` | VS Code extension: asks for the Maven and JDK paths once, shows the versions you can upgrade to and runs the upgrade; dashboard, work list, developer actions, read-only `@springup` chat. |
+| `packages/vscode` | VS Code extension without views: everything runs from the command palette (Ctrl+Shift+P → *Spring Upgrade: …*); asks for the Maven and JDK paths once, shows the versions you can upgrade to and runs the upgrade, with progress in the *Spring Upgrade* output channel. |
 
 The workflow follows `docs/runbook/spring-boot-upgrade-runbook.v2.1.md`: F0 (baseline and plan) once, F1–F7 for every policy jump, F8 (closure) once. Intermediate stops are never skipped. Push, PR creation, CI and deployment stay with the developer.
 
@@ -91,11 +91,20 @@ Artefacts live in `.spring-upgrade/` (locks, `user-inputs.json`, `state.json`, `
 
 ## VS Code extension
 
-Install `packages/vscode/spring-upgrade-agent-1.0.0.vsix` (Extensions → … → Install from VSIX). Open a trusted
-workspace with a root `pom.xml`: the first time, the extension asks for the Maven and JDK paths, then lists the
-standard versions above the project's version; pick one and the upgrade runs. Later, **Start upgrade…** on the
-Spring Upgrade dashboard does the same (an upgrade already started simply continues). *Set Maven and JDK paths…*
-changes the paths.
+Install `packages/vscode/spring-upgrade-agent-1.0.0.vsix` (Extensions → … → Install from VSIX). The extension has no
+views or panels; it is used from the command palette (Ctrl+Shift+P / Cmd+Shift+P) and reports in the *Spring Upgrade*
+output channel. Opening a trusted workspace with a root `pom.xml` the first time asks for the Maven and JDK paths, then
+lists the standard versions above the project's version; pick one and the upgrade runs.
+
+| Command | What it does |
+|---|---|
+| Spring Upgrade: Start upgrade… | Paths if missing, target choice, then the run (an upgrade already started continues) |
+| Spring Upgrade: Show status | Source/target, phases, next step and what waits for you, in the output channel |
+| Spring Upgrade: Run / resume · Run next step · Pause / cancel | Run control |
+| Spring Upgrade: Select target version… · Set Maven and JDK paths… | Change the choice before the plan is locked / change the paths |
+| Spring Upgrade: Approve… · Reject… | Only when a real decision is waiting |
+| Spring Upgrade: Open report · Open todo · Open policy | Open the files |
+| Spring Upgrade: Restart failed phase… · Recover interrupted step… | Recovery |
 
 ## Limitations
 
