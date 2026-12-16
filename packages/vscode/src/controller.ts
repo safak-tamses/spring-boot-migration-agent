@@ -2,16 +2,15 @@ import * as vscode from 'vscode';
 import * as path from 'node:path';
 import { buildReport, EXIT_CODES, type Approval, type Composed, type EngineEvent, type LoadedPolicy, type RunResult, type RunUntil, type UpgradeReport } from '@spring-upgrade/core';
 import { composeServices, openEngine } from '@spring-upgrade/core/node';
-import { vscodeProvider } from './lm.js';
 
-export interface Snapshot { report?: UpgradeReport; approvals: Approval[]; error?: string; running: boolean; planHash?: string; next?: string; model: string }
+export interface Snapshot { report?: UpgradeReport; approvals: Approval[]; error?: string; running: boolean; planHash?: string; next?: string }
 
 /** No views: progress goes to the Spring Upgrade output channel, questions come from the command palette. */
 
 /** Owns the core runtime for one repository; one mutating run at a time; never approves anything itself. */
 export class Controller implements vscode.Disposable {
   private abort?: AbortController;
-  snapshot: Snapshot = { approvals: [], running: false, model: 'off' };
+  snapshot: Snapshot = { approvals: [], running: false };
 
   /** policy: the embedded policy built in memory from the stored Maven/JDK paths; undefined until they are set. */
   constructor(readonly root: string, private readonly policy: () => LoadedPolicy | undefined, readonly output: vscode.OutputChannel) {}
@@ -26,9 +25,6 @@ export class Controller implements vscode.Disposable {
     return composeServices({
       repoRoot: this.root, cwd: this.root, policy,
       knowledgeDirs: knowledgeDirs.length ? knowledgeDirs : undefined,
-      modelSmall: cfg.get<string>('modelSmall') || undefined, modelDefault: cfg.get<string>('modelDefault') || undefined,
-      llmProvider: cfg.get<string>('modelSource') === 'vscode' ? vscodeProvider() : undefined,
-      copilotProvider: vscodeProvider(),
       decider: cfg.get<string>('decider') || undefined,
       logger: (m) => this.output.appendLine(`warning: ${m}`),
     });
@@ -43,11 +39,9 @@ export class Controller implements vscode.Disposable {
       const report = await buildReport({ fs: c.fs, evidence: c.evidence, approvals: c.approvals, policy: c.policy, runbook: c.runbook });
       const next = await engine.next();
       const plan = await engine.plan();
-      const llm = c.llm.describe();
       this.snapshot = {
         report, approvals: c.approvals.list(), running: !!this.abort, planHash: plan?.planHash,
         next: next ? `${next.key} ${next.step?.id ?? ''} ${next.step?.title ?? ''}` : undefined,
-        model: llm.mode === 'off' ? 'off' : `${llm.mode} · ${llm.provider} · ${llm.small ?? '-'}`,
       };
     } catch (e) {
       this.snapshot = { ...this.snapshot, error: (e as Error).message, running: !!this.abort };

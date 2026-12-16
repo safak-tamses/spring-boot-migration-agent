@@ -1,6 +1,6 @@
 /**
  * The policy shipped inside the agent. Every version, recipe and decision is fixed here, so an upgrade is fully
- * deterministic and needs no Confluence, Artifactory or model. The only machine-specific values are the Maven and
+ * deterministic and needs no Confluence, Artifactory or AI model. The only machine-specific values are the Maven and
  * JDK paths, filled in when the policy file is created (and that file is git-ignored: it is never committed).
  *
  * Versions were checked against Maven Central; the OpenRewrite set (rewrite-maven-plugin 6.46.1, rewrite-spring
@@ -126,15 +126,9 @@ deployment:
 changeRequest:
   required: false
 
-# Fully deterministic: OpenRewrite and the policy do the work, no model is used.
-llm:
-  mode: "off"
-  provider: "none"
-
-# Steps record their approval from this policy; only the kinds listed under human wait for the developer.
+# Steps record their approval from this policy; only kinds listed under approvals.human would wait for the developer.
 approvals:
   auto: true
-  human: ["model-patch"]
 
 # Knowledge the runbook needs, fixed by the policy (no external pages).
 knowledge:

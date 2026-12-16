@@ -1,5 +1,4 @@
 import type { DeveloperAction, GateStatus } from '../engine/types.js';
-import type { CostSummary } from '../llm/records.js';
 
 export type ReportResult = 'not-started' | 'in-progress' | 'blocked' | 'failed' | 'complete';
 export interface ReportStep { id: string; title: string; status: string; summary?: string; reason?: string }
@@ -18,7 +17,6 @@ export interface UpgradeReport {
   developerActions: DeveloperAction[];
   approvals: { pending: number; approved: number; rejected: number; items: { id: string; kind: string; title: string; status: string; decidedBy?: string }[] };
   validation: { baselineTests?: Record<string, number>; latestTests?: Record<string, number>; failedGates: string[] };
-  models: CostSummary & { pricingConfigured: boolean };
   risks: string[];
   narrative?: string;
 }
@@ -35,7 +33,6 @@ export function validateReport(r: UpgradeReport): string[] {
     for (const g of p.gates) if (!/^G\d\.\d+$/.test(g.id) || !['Pass', 'Fail', 'NotApplicable', 'Pending'].includes(g.status)) issues.push(`gate ${g.id} invalid`);
   }
   for (const a of r.developerActions ?? []) if (!a.id || !a.title || !a.instruction || !a.verification || !a.owner || !a.reason) issues.push(`developer action ${a.id ?? '?'} lacks reason/owner/instruction/verification (R13)`);
-  if (typeof r.models?.calls !== 'number') issues.push('models usage missing');
   if (r.result === 'complete' && r.developerActions.some((a) => a.blocking)) issues.push('a complete report cannot contain blocking developer actions');
   return issues;
 }

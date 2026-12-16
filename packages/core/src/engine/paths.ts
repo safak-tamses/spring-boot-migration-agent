@@ -15,7 +15,6 @@ export const PATHS = {
   actions: `${RUNTIME_DIR}/developer-actions.md`,
   pr: `${RUNTIME_DIR}/pr-description.md`,
   evidence: `${RUNTIME_DIR}/evidence`,
-  llm: `${RUNTIME_DIR}/llm`,
   logs: `${RUNTIME_DIR}/logs`,
   cache: `${RUNTIME_DIR}/cache`,
   archive: `${RUNTIME_DIR}/archive`,

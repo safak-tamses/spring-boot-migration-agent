@@ -1,8 +1,8 @@
 export type ErrorCode =
   | 'USAGE' | 'NOT_FOUND' | 'POLICY_MISSING' | 'POLICY_INVALID' | 'PLAN_INVALID' | 'PLAN_STALE'
   | 'REGISTRY_MISMATCH' | 'RUNBOOK_INVALID' | 'INPUT_INVALID' | 'TARGET_INVALID' | 'GIT' | 'DIRTY_TREE'
-  | 'ENV_DRIFT' | 'BLOCKED' | 'CANCELLED' | 'BUSY' | 'STATE' | 'SERVICE' | 'CREDENTIALS' | 'LLM'
-  | 'BUDGET' | 'REPORT_INVALID' | 'UNSUPPORTED' | 'INTERNAL';
+  | 'ENV_DRIFT' | 'BLOCKED' | 'CANCELLED' | 'BUSY' | 'STATE' | 'SERVICE' | 'CREDENTIALS'
+  | 'REPORT_INVALID' | 'UNSUPPORTED' | 'INTERNAL';
 
 export class SbuError extends Error {
   constructor(public readonly code: ErrorCode, message: string, public readonly details?: unknown) {

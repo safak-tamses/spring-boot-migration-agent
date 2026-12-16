@@ -1,7 +1,6 @@
 import type { ApprovalKind } from '../approvals.js';
 import type { SlotId } from '../knowledge/slots.js';
 
-export type LlmMode = 'off' | 'suggest' | 'bounded';
 
 export interface CoordinateSwap {
   /** groupId:artifactId to match */
@@ -62,23 +61,6 @@ export interface Policy {
   approvals?: { auto?: boolean; human?: ApprovalKind[] };
   /** Knowledge slot contents approved by the policy itself (no external source, no separate lock needed). */
   knowledge?: Partial<Record<SlotId, unknown>>;
-  llm?: {
-    mode?: LlmMode;
-    /** copilot: VS Code language models (GitHub Copilot) through the extension; local: OpenAI-compatible endpoint (Ollama, LM Studio, gateway). */
-    provider?: 'copilot' | 'local' | 'anthropic' | 'openai' | 'none';
-    /** Environment variable holding the API key (local/openai/anthropic); local endpoints may need none. */
-    apiKeyEnv?: string;
-    /** false: the wizard does not offer the model choice when models are off or unavailable. */
-    prompt?: boolean;
-    baseUrl?: string;
-    allowedModels?: string[];
-    small?: string;
-    default?: string;
-    replayOnly?: boolean;
-    budget?: { maxCallsPerPhase?: number; maxTokensPerRun?: number };
-    pricing?: Record<string, { inputPerMTok: number; outputPerMTok: number }>;
-    limits?: { maxFiles?: number; maxLines?: number; maxAttempts?: number };
-  };
   evidence?: { commitRawLogs?: boolean };
   /** Gate-contract switches (see docs/gate-contract.md). Defaults are the strict contract. */
   gateContract?: { normalizeLineEndings?: boolean; intermediateEnterpriseTolerance?: boolean };
@@ -88,7 +70,7 @@ export interface LoadedPolicy {
   path: string;
   text: string;
   hash: string;
-  /** Hash of the plan-relevant policy (without llm): model settings never stale a plan. */
+  /** Hash of the parsed policy (plans compare against it). */
   planHash: string;
   policy: Policy;
   /** Dotted paths whose value is still an unresolved placeholder. */

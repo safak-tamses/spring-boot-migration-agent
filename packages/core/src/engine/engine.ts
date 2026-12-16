@@ -5,7 +5,6 @@ import { GATE_EVALUATORS, type GateEvaluator } from '../gates/index.js';
 import type { GateFacts, PomSnapshot, StepFact } from '../gates/facts.js';
 import { readUserInputs } from '../inputs.js';
 import { SLOT_SPECS } from '../knowledge/slots.js';
-import { LlmRecordStore } from '../llm/records.js';
 import { ENGINE_VERSION, planPhase, verifyPlanHash } from '../planner/compile.js';
 import type { PlannedPhase, PlannedStep, ResolvedInputs, UpgradePlan } from '../planner/types.js';
 import { bootRefOf } from '../pom/boot.js';
@@ -85,7 +84,7 @@ export class Engine {
     const out: string[] = [];
     if (plan.engineVersion !== ENGINE_VERSION) out.push(`engine version ${plan.engineVersion} != ${ENGINE_VERSION}`);
     if (plan.hashes.runbook !== this.s.runbook.hash) out.push('runbook changed');
-    // planHash ignores llm settings; plans locked before it existed recorded the full file hash.
+    // Plans locked before planHash existed recorded the full file hash.
     if (plan.hashes.policy !== this.s.policy.planHash && plan.hashes.policy !== this.s.policy.hash) out.push('policy changed');
     // Knowledge locked with the plan must not change; slots bound later (required before F3/F6/F7/F8) are additions, not changes.
     const parse = (h: string): string[] => { try { const v = JSON.parse(h); return Array.isArray(v) ? v : []; } catch { return []; } };
@@ -104,7 +103,7 @@ export class Engine {
     const inputs = await this.inputs();
     const ui = await readUserInputs(this.s.fs);
     const pseudo = inputs ?? ({ java: {}, localStart: ui.localStart ?? { possible: true } } as unknown as ResolvedInputs);
-    const ctx = { policy: this.s.policy, inputs: pseudo, knowledge: this.s.knowledge, facts: projectFacts(this.s.policy, inputs, undefined, this.s.llm.available) };
+    const ctx = { policy: this.s.policy, inputs: pseudo, knowledge: this.s.knowledge, facts: projectFacts(this.s.policy, inputs, undefined) };
     return [planPhase(ctx, this.s.runbook, this.s.registry, 'J0', 'F0')];
   }
 
@@ -387,7 +386,6 @@ export class Engine {
     } catch (e) {
       if (e instanceof CancelledError || signal.aborted) { cancelled = true; outcome = { status: 'Failed', summary: 'cancelled' }; }
       else if (e instanceof BlockedError) outcome = { status: 'Blocked', summary: e.message, actions: e.actions.map((a) => ({ title: a, reason: e.message, owner: 'developer', instruction: a, verification: 'sbu run', blocking: true })) };
-      else if (e instanceof SbuError && (e.code === 'BUDGET' || e.code === 'LLM')) outcome = { status: 'Blocked', summary: e.message, actions: [{ title: `Model unavailable for ${step.id}`, reason: e.message, owner: 'developer', instruction: 'Raise the budget/allowlist in policy or continue manually (llm.mode off)', verification: 'sbu run', blocking: true }] };
       else outcome = { status: 'Failed', summary: errorMessage(e) };
     }
     let commit: string | undefined;
@@ -462,7 +460,6 @@ export class Engine {
       envJson: this.s.fs.exists(`${evidenceDir('J0/F0', 'F0.1')}/env.json`),
       approvals: this.s.approvals.list(),
       slotsBound: SLOT_SPECS.filter((s) => this.s.knowledge.bound(s.id)).map((s) => s.id),
-      llmRecords: (await new LlmRecordStore(this.s.fs).all()).filter((r) => r.phaseKey === key),
       treeHash: await this.s.git.treeHash().catch(() => undefined),
     };
   }

@@ -10,9 +10,6 @@ export const GLOBAL_OPTIONS: OptSpec[] = [
   { name: 'policy', type: 'string', valueName: 'file', description: 'policy file (default: .spring-upgrade/policy/policy.yaml, policy.yaml)' },
   { name: 'runbook', type: 'string', valueName: 'file', description: 'runbook override (must match the registry)' },
   { name: 'knowledge', type: 'list', valueName: 'dir', description: 'knowledge directory (repeatable)' },
-  { name: 'llm-settings', type: 'string', valueName: 'file', description: 'LLM settings JSON (provider/model names only, no secrets)' },
-  { name: 'model-small', type: 'string', valueName: 'model', description: 'small model (must be allowed by policy)' },
-  { name: 'model-default', type: 'string', valueName: 'model', description: 'default model (must be allowed by policy)' },
   { name: 'json', type: 'boolean', description: 'machine-readable output' },
   { name: 'yes', type: 'boolean', alias: 'y', description: 'confirm destructive prompts (never approvals)' },
   { name: 'by', type: 'string', valueName: 'name', description: 'decider identity for approvals (default: $SBU_DECIDER or $USER)' },
@@ -46,7 +43,6 @@ export function composeOptionsOf(io: CliIo, opts: Opts, signal?: AbortSignal): C
   return {
     cwd: io.cwd, repoRoot: s('repo'), env: io.env, policyPath: s('policy'), runbookPath: s('runbook'),
     knowledgeDirs: Array.isArray(opts.knowledge) && opts.knowledge.length ? (opts.knowledge as string[]) : undefined,
-    llmSettingsPath: s('llm-settings'), modelSmall: s('model-small'), modelDefault: s('model-default'),
     decider: s('by'), signal, logger: (m) => io.err(`warning: ${m}`),
   };
 }

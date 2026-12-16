@@ -7,8 +7,6 @@ import { KnowledgeView } from '../src/knowledge/view.js';
 import { NodeFileSystem } from '../src/util/fs.js';
 import { readUserInputs, writeUserInputs } from '../src/inputs.js';
 import { redact, registerSecret } from '../src/util/redact.js';
-import { ModelSelection } from '../src/llm/models.js';
-import { summarizeCost } from '../src/llm/records.js';
 import { POLICY_YAML, policy, tmp } from './helpers.js';
 
 test('policy validation rejects inexact pins, unknown targets and http URLs', () => {
@@ -77,14 +75,3 @@ test('secrets are redacted everywhere once registered', () => {
   assert.match(redact('<password>hunter22</password>'), /<password>\*\*\*<\/password>/);
 });
 
-test('model allowlist and cost only when pricing covers every model', () => {
-  assert.throws(() => new ModelSelection('gpt-x', undefined, ['claude-*']), /not in policy llm\.allowedModels/);
-  assert.equal(new ModelSelection('claude-haiku-5-5', 'claude-sonnet-5-5', ['claude-*']).model('small'), 'claude-haiku-5-5');
-  const rec = (model: string, i: number) => ({ id: String(i), slot: 'compile.fix', phaseKey: 'J1/F5', model, tier: 'small', request: { system: '', prompt: '' }, inputTokens: 1000, outputTokens: 500, validation: { ok: true, issues: [] }, replayed: false, at: '' });
-  const priced = summarizeCost([rec('a', 1)], { a: { inputPerMTok: 1, outputPerMTok: 2 } });
-  assert.equal(priced.priced, true);
-  assert.equal(priced.cost, (1000 * 1 + 500 * 2) / 1e6);
-  const unpriced = summarizeCost([rec('a', 1), rec('b', 2)], { a: { inputPerMTok: 1, outputPerMTok: 2 } });
-  assert.equal(unpriced.cost, undefined);
-  assert.deepEqual(unpriced.unpricedModels, ['b']);
-});

@@ -15,7 +15,7 @@ export function facts(over: Partial<GateFacts> = {}): GateFacts {
     baseline: { build: { success: true, exitCode: 0 }, tests: { total: 10, failures: 0, errors: 0, skipped: 0 } },
     tree: { clean: true, dirty: [] }, commits: [],
     pom: { now: { refs: [{ pom: 'pom.xml', kind: 'parent', version: '3.4.13' }], deps: { 'pom.xml': [] }, flags: [], parents: {} } },
-    planLock: { exists: true, hashValid: true, hash: 'h' }, envJson: true, approvals: [], slotsBound: ['PRECHECKS'], llmRecords: [],
+    planLock: { exists: true, hashValid: true, hash: 'h' }, envJson: true, approvals: [], slotsBound: ['PRECHECKS'],
     ...over,
   };
 }

@@ -1,9 +1,8 @@
 import { JAVA_RISK_RULES, scanFiles, projectFiles, INFRA_RISK_RULES } from '../inventory/scan.js';
 import { compareVersions } from '../util/version.js';
 import type { StepExecutor } from './context.js';
-import { awaitApproval, awaitApprovals, lifecycleOutcome, passed, repo, runLifecycle, savePom } from './common.js';
+import { awaitApproval, awaitApprovals, lifecycleOutcome, notApplicable, passed, repo, runLifecycle, savePom } from './common.js';
 import { rewriteDryRunAndRun } from './rewrite.js';
-import { modelFix } from './llm-fix.js';
 import { hashOf } from '../util/hash.js';
 import { ga } from '../pom/pom-file.js';
 
@@ -67,7 +66,7 @@ const F2_4: StepExecutor = {
   },
 };
 
-const F2_5: StepExecutor = { id: 'F2.5', run: (ctx) => modelFix(ctx, 'compile', ctx.args.jdk as number, 'llm-compile-F2.json') };
+const F2_5: StepExecutor = { id: 'F2.5', run: async () => notApplicable('deterministic agent (no AI model): compile errors go to manual work') };
 
 const F2_6: StepExecutor = {
   id: 'F2.6', async run(ctx) {

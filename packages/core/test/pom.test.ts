@@ -76,7 +76,7 @@ test('coordinate swaps rename, add-when-present and remove', () => {
 
 test('compile errors: Windows /D:/ paths are project-relative, symbols split clusters', async () => {
   const { parseCompileErrors, relPath } = await import('../src/steps/maven.js');
-  const { clusterErrors } = await import('../src/steps/llm-fix.js');
+  const { clusterErrors } = await import('../src/steps/compile-errors.js');
   const root = 'D:\\dev\\projects\\portfolio-summary-bff';
   assert.equal(relPath(root, '/D:/dev/projects/portfolio-summary-bff/src/test/java/A.java'), 'src/test/java/A.java');
   assert.equal(relPath(root, 'd:\\dev\\projects\\portfolio-summary-bff\\src\\B.java'), 'src/B.java');

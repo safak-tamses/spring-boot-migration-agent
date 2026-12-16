@@ -47,7 +47,6 @@ export function compilePlan({ ctx, runbook, registry, now = () => new Date() }: 
   if (!inputs.target.minor) problems.push('target Boot version not selected (IN-05)');
   const p = ctx.policy.policy;
   if (p.changeRequest?.required && !inputs.changeRequest) problems.push('policy requires a change request (IN-09)');
-  // IN-13 (llm mode) is a runtime setting: model choice may change during an upgrade without re-planning.
   if (inputs.tools.rewritePlugin && inputs.tools.rewritePlugin !== p.tools.rewrite.plugin) problems.push('IN-10: resolved rewrite plugin differs from policy');
   const { jumps, problems: jp } = inputs.boot.version && inputs.target.minor ? deriveJumps(ctx, inputs.boot.version, inputs.target.pin ?? inputs.target.minor) : { jumps: [], problems: [] };
   problems.push(...jp);

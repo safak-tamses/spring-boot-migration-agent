@@ -1,8 +1,8 @@
 import { INVENTORY_RULES, projectFiles, scanFiles } from '../inventory/scan.js';
 import { hashOf } from '../util/hash.js';
 import type { StepExecutor } from './context.js';
-import { awaitApprovals, lifecycleOutcome, needJump, needPlan, passed, runLifecycle } from './common.js';
-import { clusterErrors, modelFix } from './llm-fix.js';
+import { awaitApprovals, lifecycleOutcome, needJump, notApplicable, needPlan, passed, runLifecycle } from './common.js';
+import { clusterErrors } from './compile-errors.js';
 import { bootPropertyDeprecations } from './metadata.js';
 import { ensureBootJars } from './f1.js';
 
@@ -57,7 +57,7 @@ const F5_2: StepExecutor = {
   },
 };
 
-const F5_3: StepExecutor = { id: 'F5.3', run: (ctx) => modelFix(ctx, 'compile', ctx.args.jdk as number, 'llm-compile-F5.json') };
+const F5_3: StepExecutor = { id: 'F5.3', run: async () => notApplicable('deterministic agent (no AI model): compile errors go to manual work in F5.4') };
 
 /** Accept manual developer fixes: re-measure, require approval of the manual diff, commit it as `manual`. */
 const F5_4: StepExecutor = {
@@ -67,9 +67,7 @@ const F5_4: StepExecutor = {
     await ctx.artifact('manual-clusters-F5.json', { remaining: clusters.map((c) => ({ id: c.id, code: c.code, errors: c.errors })), success: d.success });
     if (d.timedOut) return { status: 'Failed', summary: 'test-compile timed out' };
     if (clusters.length) {
-      const model = await ctx.evidence.artifact<{ mode?: string; results?: { suggestion?: unknown }[] }>(ctx.key, 'F5.3', 'llm-compile-F5.json');
-      const modelNote = model?.results?.some((r) => r.suggestion) ? `. Model suggestion (${model.mode}, not applied): ${ctx.evidence.dir(ctx.key, 'F5.3')}/llm-compile-F5.json` : '';
-      return { status: 'Blocked', summary: `${d.compileErrors.length} compile error(s) in ${clusters.length} cluster(s) need manual fixes`, data: { clusters: clusters.length }, actions: clusters.map((c) => ({ title: `Fix compile cluster ${c.id}: ${c.code}`, reason: 'not fixed by recipes/codemods/model', owner: 'developer', location: `${c.errors[0]!.file}:${c.errors[0]!.line}`, instruction: `Fix ${c.errors.length} error(s) in ${c.files.join(', ')} (do not weaken tests), leave the changes uncommitted and run sbu run. First: ${c.errors.slice(0, 3).map((e) => `${e.file}:${e.line} ${e.message}${e.symbol ? ` (symbol: ${e.symbol})` : ''}`).join('; ')}. All errors: ${ctx.evidence.dir(ctx.key, 'F5.4')}/manual-clusters-F5.json${modelNote}`, verification: 'F5.4 re-measures test-compile', blocking: true })) };
+      return { status: 'Blocked', summary: `${d.compileErrors.length} compile error(s) in ${clusters.length} cluster(s) need manual fixes`, data: { clusters: clusters.length }, actions: clusters.map((c) => ({ title: `Fix compile cluster ${c.id}: ${c.code}`, reason: 'not fixed by OpenRewrite recipes or codemods', owner: 'developer', location: `${c.errors[0]!.file}:${c.errors[0]!.line}`, instruction: `Fix ${c.errors.length} error(s) in ${c.files.join(', ')} (do not weaken tests), leave the changes uncommitted and run sbu run. First: ${c.errors.slice(0, 3).map((e) => `${e.file}:${e.line} ${e.message}${e.symbol ? ` (symbol: ${e.symbol})` : ''}`).join('; ')}. All errors: ${ctx.evidence.dir(ctx.key, 'F5.4')}/manual-clusters-F5.json`, verification: 'F5.4 re-measures test-compile', blocking: true })) };
     }
     const dirty = await ctx.git.dirty();
     if (!dirty.length) return passed('main and test compilation succeed; no manual changes', { remaining: 0 });

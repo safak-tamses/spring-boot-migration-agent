@@ -2,7 +2,6 @@ import type { ApprovalStore } from '../approvals.js';
 import { PATHS } from '../engine/paths.js';
 import type { EvidenceStore } from '../engine/evidence.js';
 import type { DeveloperAction, EngineState, GateAttempt } from '../engine/types.js';
-import { LlmRecordStore, summarizeCost } from '../llm/records.js';
 import type { ResolvedInputs, UpgradePlan } from '../planner/types.js';
 import type { LoadedPolicy } from '../policy/types.js';
 import type { Runbook } from '../runbook/parse.js';
@@ -50,8 +49,6 @@ export async function buildReport(src: ReportSources): Promise<UpgradeReport> {
   const unique = new Map<string, DeveloperAction>();
   for (const a of actions) unique.set(a.id, a);
   const all = approvals.list();
-  const records = await new LlmRecordStore(fs).all();
-  const pricing = src.policy.policy.llm?.pricing ?? {};
   const baseline = await evidence.artifact<{ totals: Record<string, number> }>('J0/F0', 'F0.5', 'tests-baseline.json');
   let latest: Record<string, number> | undefined;
   for (const j of [...(plan?.jumps ?? [])].reverse()) {
@@ -83,7 +80,6 @@ export async function buildReport(src: ReportSources): Promise<UpgradeReport> {
     phases, developerActions: [...unique.values()].sort((a, b) => Number(b.blocking) - Number(a.blocking) || a.phaseKey.localeCompare(b.phaseKey)),
     approvals: { pending: all.filter((a) => a.status === 'pending').length, approved: all.filter((a) => a.status === 'approved').length, rejected: all.filter((a) => a.status === 'rejected').length, items: all.map((a) => ({ id: a.id, kind: a.kind, title: a.title, status: a.status, decidedBy: a.decidedBy })) },
     validation: { baselineTests: baseline?.totals, latestTests: latest, failedGates },
-    models: { ...summarizeCost(records, pricing), pricingConfigured: Object.keys(pricing).length > 0 },
     risks, narrative: narrative?.text,
   };
 }

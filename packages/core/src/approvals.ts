@@ -3,7 +3,7 @@ import type { NodeFileSystem } from './util/fs.js';
 import { shortId } from './util/hash.js';
 import { redact } from './util/redact.js';
 
-export type ApprovalKind = 'inputs' | 'plan' | 'knowledge' | 'patch' | 'model-patch' | 'manual' | 'evidence' | 'review' | 'followup' | 'docs' | 'prechecks' | 'jdk' | 'flags' | 'exception';
+export type ApprovalKind = 'inputs' | 'plan' | 'knowledge' | 'patch' | 'manual' | 'evidence' | 'review' | 'followup' | 'docs' | 'prechecks' | 'jdk' | 'flags' | 'exception';
 export type ApprovalStatus = 'pending' | 'approved' | 'rejected';
 export interface RequiredField { name: string; description: string; pattern?: string }
 export interface Approval {

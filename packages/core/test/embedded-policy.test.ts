@@ -14,7 +14,7 @@ import { NodeFileSystem } from '../src/util/fs.js';
 import { tmp } from './helpers.js';
 
 const embedded = (paths = { mavenHome: '/opt/maven', javaHome: '/opt/jdk21' }) => parsePolicy(renderEmbeddedPolicy(paths), 'policy.yaml');
-const facts = (o: Partial<ProjectFacts> = {}): ProjectFacts => ({ usesCloud: false, configServer: false, configClient: false, sleuth: false, springfox: false, enterpriseParent: false, localStart: false, llmMode: 'off', llmAvailable: false, technologies: [], dependencies: [], jdkMentions: [], findings: {}, ...o });
+const facts = (o: Partial<ProjectFacts> = {}): ProjectFacts => ({ usesCloud: false, configServer: false, configClient: false, sleuth: false, springfox: false, enterpriseParent: false, localStart: false, technologies: [], dependencies: [], jdkMentions: [], findings: {}, ...o });
 const ctx = (current: string, target: string, java = 17, o: Partial<ProjectFacts> = {}): PlanContext => {
   const policy = embedded();
   return { policy, inputs: { java: { current: java }, target: { minor: target.split('.').slice(0, 2).join('.'), pin: target } } as unknown as ResolvedInputs, knowledge: new KnowledgeView(undefined, {}, KnowledgeView.policyBindings(policy.policy.knowledge)), facts: facts(o) };
@@ -24,7 +24,7 @@ test('the embedded policy is valid, offline and deterministic; only the two path
   const p = embedded();
   assert.deepEqual(p.placeholders, []);
   assert.deepEqual(p.policy.boot.standardVersions, [...STANDARD_BOOT_VERSIONS]);
-  assert.equal(p.policy.llm?.mode, 'off');
+  assert.equal((p.policy as unknown as Record<string, unknown>).llm, undefined);
   assert.equal(p.policy.approvals?.auto, true);
   assert.equal((p.policy as unknown as Record<string, unknown>).confluence, undefined);
   assert.equal((p.policy as unknown as Record<string, unknown>).artifactory, undefined);
@@ -104,8 +104,6 @@ test('approvals.auto records non-choice approvals from the policy; human kinds a
   assert.equal(r.outcome, undefined);
   assert.deepEqual(r.approvals.map((a) => [a.status, a.decidedBy]), [['approved', POLICY_DECIDER], ['approved', POLICY_DECIDER]]);
   assert.equal(r.approvals[1]!.data?.smokeEvidence, 'policy: smoke ticket');
-  const human = await awaitApprovals(step, [{ kind: 'model-patch', ref: 'J1/F5/F5.3/c1', title: 'model fix' }]);
-  assert.equal(human.outcome?.status, 'Blocked');
   const rejected = await approvals.request({ kind: 'patch', ref: 'J1/F3/F3.3', title: 'patch' });
   await approvals.decide(rejected.id, 'rejected', { by: 'dev', note: 'no' });
   assert.equal((await awaitApprovals(step, [{ kind: 'patch', ref: 'J1/F3/F3.3', title: 'patch' }])).outcome?.status, 'Failed');

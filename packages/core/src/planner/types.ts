@@ -1,7 +1,7 @@
 import type { LocalStart } from '../inputs.js';
 import type { Inventory } from '../inventory/scan.js';
 import type { KnowledgeView } from '../knowledge/view.js';
-import type { LoadedPolicy, LlmMode } from '../policy/types.js';
+import type { LoadedPolicy } from '../policy/types.js';
 import type { BootRef, BootSourceKind } from '../pom/boot.js';
 import type { PhaseId } from '../runbook/parse.js';
 
@@ -21,7 +21,6 @@ export interface ResolvedInputs {
   tools: { maven?: string; rewritePlugin?: string };
   localStart: LocalStart;
   deploymentCeiling?: string;
-  llmMode: LlmMode;
   conflicts: string[];
   missing: string[];
 }
@@ -34,8 +33,6 @@ export interface ProjectFacts {
   springfox: boolean;
   enterpriseParent: boolean;
   localStart: boolean;
-  llmMode: LlmMode;
-  llmAvailable: boolean;
   technologies: string[];
   dependencies: string[];
   jdkMentions: string[];

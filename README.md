@@ -60,7 +60,7 @@ npm run build     # embeds the runbook, compiles core/cli/vscode, bundles the ex
 npm test          # unit/integration tests (embedded policy, planner, gates, engine R7, CLI, wizard)
 npm run verify    # tests + runbook/registry/executor/evaluator parity
 npm link -w packages/cli   # optional: puts `sbu` on PATH
-npm run package:vscode     # builds packages/vscode/spring-upgrade-agent-1.0.1.vsix
+npm run package:vscode     # builds packages/vscode/spring-upgrade-agent-1.0.2.vsix
 ```
 
 ## Quick start
@@ -96,7 +96,7 @@ Artefacts live in `.spring-upgrade/` (locks, `user-inputs.json`, `state.json`, `
 
 ## VS Code extension
 
-Install `packages/vscode/spring-upgrade-agent-1.0.1.vsix` (Extensions → … → Install from VSIX). The extension has no
+Install `packages/vscode/spring-upgrade-agent-1.0.2.vsix` (Extensions → … → Install from VSIX). The extension has no
 views or panels; it is used from the command palette (Ctrl+Shift+P / Cmd+Shift+P) and reports in the *Spring Upgrade*
 output channel. Opening a trusted workspace with a root `pom.xml` the first time asks for the Maven and JDK paths, then
 lists the standard versions above the project's version; pick one and the upgrade runs.

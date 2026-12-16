@@ -52,12 +52,11 @@ test('G3.4 requires automation commits for mutating rewrite steps', () => {
   assert.equal(g('G3.4')(facts({ steps, commits: [{ sha: 'abc', subject: '', kind: 'model', step: 'F3.4' }] })).status, 'Fail');
 });
 
-test('G5.2 blocks pending blocking checklist items; G5.3 requires approval of accepted model patches', () => {
+test('G5.2 blocks pending blocking checklist items; G5.3 fails on any model commit (no AI model)', () => {
   assert.equal(g('G5.2')(facts({ steps: { 'F5.5': verify({ items: [{ id: 'M35-02', severity: 'Blocking', status: 'pending' }] }) } })).status, 'Fail');
   assert.equal(g('G5.2')(facts({ steps: { 'F5.5': verify({ items: [{ id: 'M35-01', severity: 'Advisory', status: 'review' }] }) } })).status, 'Pass');
-  const rec = { id: 'r1', slot: 'compile.fix', phaseKey: 'J1/F1', model: 'm', tier: 'small', request: { system: '', prompt: '' }, inputTokens: 1, outputTokens: 1, validation: { ok: true, issues: [] }, replayed: false, at: '', accepted: true, approvalId: 'a' };
-  assert.equal(g('G5.3')(facts({ llmRecords: [rec] })).status, 'Fail');
-  assert.equal(g('G5.3')(facts({ llmRecords: [rec], approvals: [approval({ kind: 'model-patch' })], commits: [{ sha: 's', subject: '', kind: 'model' }] })).status, 'Pass');
+  assert.equal(g('G5.3')(facts({})).status, 'Pass');
+  assert.equal(g('G5.3')(facts({ commits: [{ sha: 's', subject: '', kind: 'model' }] })).status, 'Fail');
 });
 
 test('G6.2/G6.5 enforce test identity explanations and a non-empty smoke suite', () => {

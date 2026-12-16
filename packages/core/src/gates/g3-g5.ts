@@ -90,16 +90,8 @@ export const G5: Record<string, Ev> = {
     const pending = items.filter((i) => i.severity === 'Blocking' && i.status !== 'done');
     return verdict('G5.2', pending.map((i) => `${i.id} is ${i.status}`), `${items.length} checklist item(s); no blocking item pending`);
   },
-  'G5.3': (f) => {
-    const accepted = f.llmRecords.filter((r) => r.phaseKey === f.key && r.accepted);
-    const p: string[] = [];
-    for (const r of accepted) {
-      if (!r.validation.ok) p.push(`model record ${r.id.slice(0, 8)} accepted without passing validation`);
-      if (!r.approvalId || !approved(f, (a) => a.id === r.approvalId)) p.push(`model record ${r.id.slice(0, 8)} accepted without an approval`);
-      if (!f.commits.some((c) => c.kind === 'model')) p.push(`model record ${r.id.slice(0, 8)} has no model commit`);
-    }
-    return verdict('G5.3', p, `${accepted.length} accepted model patch(es) fully recorded`);
-  },
+  // The agent uses no AI model: a model commit can only come from outside the agent and is a problem.
+  'G5.3': (f) => verdict('G5.3', f.commits.filter((c) => c.kind === 'model').map((c) => `unexpected model commit ${c.sha.slice(0, 8)}`), 'no model patches: the agent uses no AI model'),
   'G5.4': (f) => {
     const p: string[] = [];
     const unknown = f.commits.filter((c) => !c.kind);

@@ -2,7 +2,6 @@ import { hashOf } from '../util/hash.js';
 import { logSignatures } from '../node/app.js';
 import type { StepContext, StepExecutor } from './context.js';
 import { awaitApproval, awaitApprovals, failed, lifecycleOutcome, notApplicable, passed, repo, runLifecycle, savePom } from './common.js';
-import { modelFix } from './llm-fix.js';
 import { smokeSelection } from '../knowledge/smoke.js';
 
 /** First lines that say why Maven failed (outside test results), for the step summary and evidence. */
@@ -55,23 +54,9 @@ const F6_2: StepExecutor = {
   },
 };
 
-const F6_3: StepExecutor = {
-  id: 'F6.3', async run(ctx) {
-    const classes = (await ctx.evidence.artifact<{ classes: { id: string; class: string; message?: string }[] }>(ctx.key, 'F6.2', 'failure-classes.json'))?.classes ?? [];
-    const un = classes.filter((c) => c.class === 'unclassified');
-    if (!un.length) return notApplicable('no unclassified failures');
-    const res = await ctx.llm.run<{ items: { id: string; class: string; rationale: string }[] }>({
-      slot: 'test.triage', phaseKey: ctx.key, tier: 'small', system: 'Classify Java test failures after a Spring Boot upgrade. JSON only.',
-      prompt: `Failures:\n${un.map((u) => `${u.id}: ${u.message ?? ''}`).join('\n').slice(0, 20000)}\nReply {"items":[{"id","class","rationale"}]}`,
-      validate: (v) => { const x = v as { items?: unknown[] }; return Array.isArray(x?.items) ? [] : ['items[] required']; },
-      semantic: (v) => v.items.filter((i) => !un.some((u) => u.id === i.id)).map((i) => `unknown test id ${i.id}`), signal: ctx.signal,
-    });
-    await ctx.artifact('test-triage.json', { reportOnly: true, ok: res.ok, issues: res.issues, suggestions: res.value?.items ?? [] });
-    return passed(`report-only triage for ${un.length} unclassified failure(s) (does not change classification or gates)`, { suggestions: res.value?.items.length ?? 0 });
-  },
-};
+const F6_3: StepExecutor = { id: 'F6.3', run: async () => notApplicable('deterministic agent (no AI model): unclassified failures are reported as-is') };
 
-const F6_4: StepExecutor = { id: 'F6.4', run: (ctx) => modelFix(ctx, 'test', ctx.args.jdk as number, 'llm-test-fix.json') };
+const F6_4: StepExecutor = { id: 'F6.4', run: async () => notApplicable('deterministic agent (no AI model): failing tests go to manual work') };
 
 const F6_5: StepExecutor = {
   id: 'F6.5', async run(ctx) {

@@ -19,6 +19,5 @@ tools:
 cloud: { trains: { "3.5": { train: "2025.0", version: "2025.0.0" } } }
 deployment: { environments: ["dev", "test", "prod"], ceiling: "test" }
 changeRequest: { required: false, pattern: "^CR-[0-9]+$" }
-llm: { mode: off, allowedModels: ["claude-*"] }
 `;
 export const policy = (text = POLICY_YAML) => parsePolicy(text, 'policy.yaml');

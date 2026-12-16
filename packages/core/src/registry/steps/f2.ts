@@ -21,7 +21,7 @@ export const F2_STEPS: StepDef[] = [
   },
   { id: 'F2.4', tool: 'scan:java-risks', plan: (_c, j) => ok({ release: jumpOf(j).java.after }) },
   {
-    id: 'F2.5', tool: 'llm:compile.fix', plan: (ctx, j) => ctx.facts.llmMode === 'off' ? skip('llm.mode is off: compile errors go to manual work') : !ctx.facts.llmAvailable ? skip('no allowed model/provider configured') : ok({ jdk: jumpOf(j).java.after, mode: ctx.facts.llmMode }),
+    id: 'F2.5', tool: 'none:compile.fix', plan: () => skip('deterministic agent (no AI model): compile errors go to manual work'),
   },
   { id: 'F2.6', tool: 'approval:ci-jdk', plan: (ctx, j) => ok({ files: ctx.facts.jdkMentions, release: jumpOf(j).java.after }) },
   { id: 'F2.7', tool: 'mvn:lifecycle', remeasure: true, plan: (_c, j) => ok(lifecycle(['clean', 'verify'], jumpOf(j).java.after, { output: 'tests-F2.json' })) },

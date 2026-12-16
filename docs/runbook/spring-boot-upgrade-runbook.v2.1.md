@@ -13,18 +13,18 @@ match every step, gate and checklist identifier below (`sbu verify-registry`).
 |---|---|
 | R1 | Apply policy intermediate jumps in order; never skip an intermediate minor. |
 | R2 | F0, then F1–F7 for every jump, then F8, in fixed order; NotApplicable is recorded explicitly. |
-| R3 | Commit per phase; automation, model and manual changes are committed separately. |
-| R4 | Deterministic recipe/codemod first, bounded model second, manual work last. |
+| R3 | Commit per phase; automation and manual changes are committed separately. |
+| R4 | Deterministic recipe/codemod first, manual work last; no AI model is used. |
 | R5 | Exact policy or approved knowledge pins only; no LATEST/RELEASE/range/SNAPSHOT. |
 | R6 | Every step produces machine-readable evidence. |
 | R7 | Gate attempts: fix and continue after the first failure; STOP and roll back to the phase boundary after the second. |
 | R8 | No test deletion/weakening, warning hiding, test disabling, failure hiding with exclusions or downgrades. |
-| R9 | A model never decides phases, versions, dependencies, gates, build files or commands. |
-| R10 | Record/replay by hash, schema and semantic validation, and budgets apply to every model call. |
+| R9 | Phases, versions, dependencies, gates, build files and commands come only from the policy and the runbook. |
+| R10 | The agent makes no AI model or external service call; every result is reproducible from the policy and the project. |
 | R11 | JDK/Maven/OS/settings fingerprint is locked at baseline; drift blocks. |
 | R12 | Clean working tree at phase boundaries; no automatic stash, push or PR. |
 | R13 | Unsupported or blocked work becomes a developer action with reason, owner, location, instruction and verification. |
-| R14 | Deterministic rules/replay and small model first; large model only when allowed and within budget; knowledge refresh is controlled. |
+| R14 | Deterministic rules only; knowledge comes from the policy and is never refreshed from external sources. |
 
 ## Dependency rules
 
@@ -53,7 +53,7 @@ match every step, gate and checklist identifier below (`sbu verify-registry`).
 | IN-10 | Tool versions (Maven/OpenRewrite) |
 | IN-11 | Local startup capability, profile and module |
 | IN-12 | Intermediate deployment environment ceiling |
-| IN-13 | LLM mode |
+| IN-13 | Automation mode (deterministic only) |
 
 ## Knowledge slots
 
@@ -128,7 +128,7 @@ match every step, gate and checklist identifier below (`sbu verify-registry`).
 | F2.2 | pom-edit:minimum-versions | yes | java-minimums.json | Apply policy Java minimum versions to coordinates that exist in the project. |
 | F2.3 | rewrite | yes | java-rewrite.json | Run the pinned Java migration recipe (dry-run, run, compare) when enabled. |
 | F2.4 | scan:java-risks | no | java-risks.json | Scan for removed JDK APIs, JAXB, internal APIs, Nashorn and obsolete JVM options. |
-| F2.5 | llm:compile.fix | yes | llm-compile-F2.json | Bounded model compile fixes when allowed by policy. |
+| F2.5 | none:compile.fix | no | compile-fix-F2.json | Not automated (no AI model): compile errors go to manual work. |
 | F2.6 | approval:ci-jdk | no | ci-jdk.json | Present Docker/CI/manifest JDK references for developer review and approval. |
 | F2.7 | mvn:lifecycle | no | tests-F2.json | Clean verify with the target JDK. |
 
@@ -192,7 +192,7 @@ match every step, gate and checklist identifier below (`sbu verify-registry`).
 |---|---|---|---|---|
 | F5.1 | codemod | yes | codemods-F5.json | Deterministic property/package codemods and approved rename sets. |
 | F5.2 | mvn:lifecycle | no | clusters-F5.json | Clean test-compile and cluster compile errors by root cause. |
-| F5.3 | llm:compile.fix | yes | llm-compile-F5.json | Bounded model compile fixes per cluster when allowed. |
+| F5.3 | none:compile.fix | no | compile-fix-F5.json | Not automated (no AI model): clusters go to manual work in F5.4. |
 | F5.4 | approval:manual-clusters | no | manual-clusters-F5.json | Remaining clusters handed to the developer; compile re-measured after manual fixes. |
 | F5.5 | checklist-status | no | checklist-F5.json | Record status, evidence and approvals of applicable checklist items. |
 
@@ -202,8 +202,8 @@ match every step, gate and checklist identifier below (`sbu verify-registry`).
 |---|---|
 | G5.1 | Main and test compilation succeed. |
 | G5.2 | No blocking checklist item is pending. |
-| G5.3 | Accepted model patches have request/response/validation/approval records. |
-| G5.4 | Model and manual changes are traceable separately from automation commits. |
+| G5.3 | No model patch exists: the agent uses no AI model. |
+| G5.4 | Manual changes are traceable separately from automation commits. |
 
 ## Phase F6 — Test and runtime validation (per jump)
 
@@ -213,8 +213,8 @@ match every step, gate and checklist identifier below (`sbu verify-registry`).
 |---|---|---|---|---|
 | F6.1 | mvn:lifecycle | no | tests-F6.json | Clean verify with rerun measurement for flakiness. |
 | F6.2 | classify | no | failure-classes.json | Deterministic failure classification. |
-| F6.3 | llm:test.triage | no | test-triage.json | Report-only model triage for unclassified failures. |
-| F6.4 | llm:test.fix | yes | llm-test-fix.json | Bounded model test-infrastructure fixes when allowed. |
+| F6.3 | none:test.triage | no | test-triage.json | Not automated (no AI model): unclassified failures are reported as-is. |
+| F6.4 | none:test.fix | no | test-fix.json | Not automated (no AI model): failing tests go to manual work. |
 | F6.5 | tests-diff | no | tests-diff.json | Compare baseline and current test identities. |
 | F6.6 | app | no | startup-jump.json | Start the application with the target JDK and wait for health. |
 | F6.7 | log-diff | no | log-diff.json | Diff normalised WARN/ERROR signatures against baseline. |
@@ -261,7 +261,7 @@ match every step, gate and checklist identifier below (`sbu verify-registry`).
 | Step | Tool | Mutating | Evidence | Description |
 |---|---|---|---|---|
 | F8.1 | report | no | report.json | Schema-validated JSON/Markdown report, todo, developer actions and PR description. |
-| F8.2 | llm:report.narrative | no | narrative.json | Grounded model narrative or deterministic template. |
+| F8.2 | report:narrative | no | narrative.json | Deterministic narrative from the report template. |
 | F8.3 | followups | no | followups.json | Follow-up drafts and human ticket references for open manual items. |
 | F8.4 | conf:DOCS | no | docs.json | DOCS tasks and completion evidence. |
 | F8.5 | review | no | review.json | Review package fingerprint, re-verify and hash-bound review approval. |

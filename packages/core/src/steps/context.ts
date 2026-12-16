@@ -6,8 +6,6 @@ import type { Exec } from '../exec.js';
 import type { HttpClient } from '../http.js';
 import type { UserInputs } from '../inputs.js';
 import type { KnowledgeView } from '../knowledge/view.js';
-import type { LlmRecordStore } from '../llm/records.js';
-import type { SlotRunner } from '../llm/slot-runner.js';
 import type { AppRunner } from '../node/app.js';
 import type { JumpFacts, PlannedStep, ResolvedInputs, UpgradePlan } from '../planner/types.js';
 import type { LoadedPolicy } from '../policy/types.js';
@@ -18,7 +16,7 @@ import type { Maven } from './maven.js';
 
 export interface StepServices {
   policy: LoadedPolicy; fs: NodeFileSystem; exec: Exec; git: GitOps; maven: Maven; app: AppRunner;
-  evidence: EvidenceStore; approvals: ApprovalStore; llm: SlotRunner; records: LlmRecordStore; knowledge: KnowledgeView;
+  evidence: EvidenceStore; approvals: ApprovalStore; knowledge: KnowledgeView;
   http: HttpClient; runbook: Runbook; registry: Registry; decider: string;
   env: Record<string, string | undefined>; now: () => Date;
 }

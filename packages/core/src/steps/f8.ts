@@ -26,24 +26,9 @@ const F8_1: StepExecutor = {
 
 const F8_2: StepExecutor = {
   id: 'F8.2', async run(ctx) {
-    const r = await report(ctx);
-    const template = templateNarrative(r);
-    let text = template;
-    let source = 'template';
-    let issues: string[] = [];
-    if (!ctx.args.template) {
-      try {
-        const facts = JSON.stringify({ source: r.source, target: r.target, jumps: r.jumps, phases: r.phases.map((p) => ({ key: p.key, status: p.status })), validation: r.validation, actions: r.developerActions.map((a) => a.title), approvals: r.approvals.approved });
-        const res = await ctx.llm.run<{ text: string }>({
-          slot: 'report.narrative', phaseKey: ctx.key, tier: 'small', system: 'Write a factual 4-6 sentence summary of a Spring Boot upgrade from the given JSON only. JSON output.',
-          prompt: `Facts:\n${facts}\nReply {"text":"..."}`, validate: (v) => typeof (v as { text?: unknown })?.text === 'string' ? [] : ['text required'],
-          semantic: (v) => [...v.text.matchAll(/\b\d+\.\d+(?:\.\d+)?\b/g)].map((m) => m[0]).filter((num) => !facts.includes(num)).map((n) => `ungrounded number ${n}`), signal: ctx.signal,
-        });
-        if (res.ok && res.value) { text = res.value.text; source = 'model'; } else issues = res.issues;
-      } catch (e) { issues = [(e as Error).message]; }
-    }
-    await ctx.artifact('narrative.json', { source, text, fallbackReason: issues });
-    return passed(`narrative from ${source}${issues.length ? ` (fallback: ${issues[0]})` : ''}`, { source });
+    const text = templateNarrative(await report(ctx));
+    await ctx.artifact('narrative.json', { source: 'template', text });
+    return passed('narrative from template', { source: 'template' });
   },
 };
 

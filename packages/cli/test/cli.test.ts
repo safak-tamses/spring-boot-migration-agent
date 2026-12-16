@@ -54,12 +54,3 @@ test('unknown commands and bad options return 1; version prints', async () => {
   assert.match(cap.text(), /registry OK: 61 steps, 37 gates, 38 checklist/);
 });
 
-test('cost: token usage always, money only with full pricing', async () => {
-  const root = project();
-  const { LlmRecordStore, NodeFileSystem } = await import('@spring-upgrade/core');
-  const store = new LlmRecordStore(new NodeFileSystem(root));
-  await store.put({ id: 'x', slot: 'compile.fix', phaseKey: 'J1/F5', model: 'm1', tier: 'small', request: { system: '', prompt: '' }, inputTokens: 100, outputTokens: 50, validation: { ok: true, issues: [] }, replayed: false, at: '2026-01-01T00:00:00Z' });
-  const cap = captureIo(root);
-  await main(['cost', '--repo', root], cap.io, { compose: composeWith(new FakeRunner()) });
-  assert.match(cap.text(), /cost unavailable \(no pricing for m1\)/);
-});

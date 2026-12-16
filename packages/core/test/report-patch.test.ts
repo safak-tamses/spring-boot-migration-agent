@@ -3,14 +3,13 @@ import assert from 'node:assert/strict';
 import { validateReport, type UpgradeReport } from '../src/report/schema.js';
 import { writeReport } from '../src/report/reporter.js';
 import { patchesEqual, analyzePatch } from '../src/steps/patch.js';
-import { validateEdits } from '../src/steps/llm-fix.js';
 import { NodeFileSystem } from '../src/util/fs.js';
 import { tmp } from './helpers.js';
 
 const report = (o: Partial<UpgradeReport> = {}): UpgradeReport => ({
   schemaVersion: 1, generatedAt: new Date(0).toISOString(), project: { root: '.' }, result: 'in-progress', jumps: [], phases: [{ key: 'J0/F0', title: 'Baseline', status: 'Passed', applicable: true, attempts: 1, steps: [{ id: 'F0.1', title: 't', status: 'Passed' }], gates: [{ id: 'G0.1', status: 'Pass' }] }],
   developerActions: [], approvals: { pending: 0, approved: 0, rejected: 0, items: [] }, validation: { failedGates: [] },
-  models: { rows: [], calls: 0, inputTokens: 0, outputTokens: 0, priced: false, unpricedModels: [], pricingConfigured: false }, risks: [], ...o,
+  risks: [], ...o,
 });
 
 test('invalid reports are rejected and nothing is written', async () => {
@@ -36,12 +35,3 @@ test('patch analysis flags test weakening (R8)', () => {
   assert.ok(analyzePatch(t).risks.some((r) => /R8/.test(r)));
 });
 
-test('model edits may not touch build files, weaken tests or leave the cluster', () => {
-  const read = (f: string) => (f === 'src/main/java/A.java' ? 'class A { int x; }' : f === 'src/test/java/T.java' ? '@Test void t() { assertEquals(1, 1); }' : undefined);
-  const scope = { kind: 'compile' as const, allowedFiles: ['src/main/java/A.java'], maxFiles: 2, maxLines: 10 };
-  assert.deepEqual(validateEdits({ edits: [{ file: 'src/main/java/A.java', search: 'int x;', replace: 'long x;' }], rationale: 'r' }, scope, read), []);
-  assert.ok(validateEdits({ edits: [{ file: 'pom.xml', search: 'a', replace: 'b' }], rationale: 'r' }, scope, read).some((i) => /R9/.test(i)));
-  assert.ok(validateEdits({ edits: [{ file: 'src/main/java/B.java', search: 'a', replace: 'b' }], rationale: 'r' }, scope, read).some((i) => /cluster/.test(i)));
-  const tscope = { kind: 'test' as const, allowedFiles: [], maxFiles: 2, maxLines: 10 };
-  assert.ok(validateEdits({ edits: [{ file: 'src/test/java/T.java', search: 'assertEquals(1, 1);', replace: '' }], rationale: 'r' }, tscope, read).some((i) => /R8/.test(i)));
-});

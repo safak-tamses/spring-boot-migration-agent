@@ -94,13 +94,6 @@ export function validatePolicy(raw: unknown): { policy: Policy; issues: Issue[] 
     if (!obj(t) || typeof t.train !== 'string' || typeof t.version !== 'string') issues.push(`cloud.trains.${minor} needs train and version`);
     else if (!isPlaceholder(t.version) && !isExactVersion(t.version)) issues.push(`cloud.trains.${minor}.version "${t.version}" must be exact`);
   }
-  const llm = p.llm as Record<string, unknown> | undefined;
-  if (llm) {
-    if (llm.mode !== undefined && !['off', 'suggest', 'bounded'].includes(String(llm.mode))) issues.push('llm.mode must be off|suggest|bounded');
-    if (llm.provider !== undefined && !['copilot', 'local', 'anthropic', 'openai', 'none'].includes(String(llm.provider))) issues.push('llm.provider must be copilot|local|anthropic|openai|none');
-    if (llm.provider === 'local' && (typeof llm.baseUrl !== 'string' || !llm.baseUrl)) issues.push('llm.baseUrl is required for provider local (e.g. http://localhost:11434/v1)');
-    if (llm.allowedModels !== undefined && !strArr(llm.allowedModels)) issues.push('llm.allowedModels must be a string list');
-  }
   for (const key of ['confluence', 'artifactory'] as const) {
     if (p[key] !== undefined) issues.push(`${key}: not supported; the agent works only from the policy file and never connects to ${key === 'confluence' ? 'Confluence' : 'Artifactory'}`);
   }
@@ -117,16 +110,16 @@ export function validatePolicy(raw: unknown): { policy: Policy; issues: Issue[] 
 export function parsePolicy(text: string, path: string): LoadedPolicy {
   let raw: unknown;
   try { raw = parseYaml(text); } catch (e) { throw new SbuError('POLICY_INVALID', `${path}: YAML parse error: ${(e as Error).message}`); }
+  // The agent uses no AI model: an llm section (written by earlier versions) is dropped, never used.
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) delete (raw as Record<string, unknown>).llm;
   const { policy, issues } = validatePolicy(raw);
   if (issues.length) throw new SbuError('POLICY_INVALID', `${path} is invalid:\n  - ${issues.join('\n  - ')}`, issues);
   const placeholders: string[] = [];
   collectPlaceholders(policy, '', placeholders);
-  // Default when the policy has no llm section: Copilot (VS Code language models), bounded and approval-gated.
-  policy.llm = policy.llm ? { mode: 'off', provider: 'none', allowedModels: [], ...policy.llm } : { mode: 'bounded', provider: 'copilot', allowedModels: ['*'] };
   policy.gateContract = { normalizeLineEndings: true, intermediateEnterpriseTolerance: false, ...policy.gateContract };
   policy.java.jdkHomes ??= {};
-  const { llm: _l, ...planRelevant } = policy;
-  return { path, text, hash: sha256(text), planHash: hashOf(planRelevant), policy, placeholders };
+  if (policy.approvals?.human) policy.approvals.human = policy.approvals.human.filter((k) => (k as string) !== 'model-patch');
+  return { path, text, hash: sha256(text), planHash: hashOf(policy), policy, placeholders };
 }
 
 /** Get a dotted policy path value, e.g. "boot.pins.3.5" (minor keys containing dots are supported). */

@@ -1,8 +1,8 @@
 {
   "name": "spring-upgrade-agent",
   "displayName": "Spring Upgrade Agent",
-  "description": "Deterministic Spring Boot upgrades from an embedded policy and OpenRewrite, run from the command palette: pick a standard version, the agent does the rest.",
-  "version": "1.0.1",
+  "description": "Deterministic Spring Boot upgrades from an embedded policy and OpenRewrite, run from the command palette; no AI model, no external service.",
+  "version": "1.0.2",
   "publisher": "spring-upgrade",
   "private": true,
   "license": "UNLICENSED",
@@ -187,25 +187,6 @@
           },
           "default": [],
           "description": "Optional knowledge directories (default: knowledge, .spring-upgrade/knowledge). The embedded policy already provides the knowledge the runbook needs."
-        },
-        "sbu.modelSource": {
-          "type": "string",
-          "enum": [
-            "policy",
-            "vscode"
-          ],
-          "default": "policy",
-          "description": "Only used when a custom policy turns models on (the embedded policy is fully deterministic: llm.mode off). policy: provider from policy + environment keys. vscode: VS Code language models."
-        },
-        "sbu.modelSmall": {
-          "type": "string",
-          "default": "",
-          "description": "Small model tier (must be allowed by policy)."
-        },
-        "sbu.modelDefault": {
-          "type": "string",
-          "default": "",
-          "description": "Default model tier (must be allowed by policy)."
         },
         "sbu.decider": {
           "type": "string",

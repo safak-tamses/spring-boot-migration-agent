@@ -22,7 +22,6 @@ export function renderMarkdown(r: UpgradeReport): string {
   for (const a of r.developerActions) L.push(`- ${a.blocking ? '⛔' : '•'} **${a.title}** (${a.phaseKey}${a.stepId ? ` ${a.stepId}` : ''}) — ${a.reason}. ${a.location ? `Location: \`${a.location}\`. ` : ''}${a.instruction} _Verify: ${a.verification}_`);
   L.push('', '## Approvals', '', `${r.approvals.approved} approved, ${r.approvals.pending} pending, ${r.approvals.rejected} rejected.`, '');
   if (r.risks.length) L.push('## Risks', '', ...r.risks.map((x) => `- ${x}`), '');
-  L.push('## Model usage', '', `${r.models.calls} call(s), ${r.models.inputTokens} input / ${r.models.outputTokens} output tokens.`, r.models.cost !== undefined ? `Estimated cost: $${r.models.cost.toFixed(4)}.` : r.models.calls ? `Cost unavailable (no pricing for: ${r.models.unpricedModels.join(', ') || 'configured models'}).` : '', '');
   for (const p of r.phases) {
     L.push(`### ${p.key} — ${p.title}`, '');
     for (const s of p.steps) L.push(`- ${icon[s.status] ?? ''} ${s.id} ${s.title}${s.summary ? ` — ${s.summary}` : s.reason ? ` — ${s.reason}` : ''}`);

@@ -1,4 +1,4 @@
-import { EXIT_CODES, SbuError, summarizeCost, type Composed, type EngineEvent, type RunResult, type RunUntil } from '@spring-upgrade/core';
+import { EXIT_CODES, SbuError, type Composed, type EngineEvent, type RunResult, type RunUntil } from '@spring-upgrade/core';
 import { openEngine } from '@spring-upgrade/core/node';
 import { table } from '../io.js';
 import { currentReport, type CliContext } from '../runtime.js';
@@ -58,15 +58,14 @@ export async function cmdStatus(ctx: CliContext): Promise<number> {
   const plan = await engine.plan();
   const next = await engine.next();
   const report = await currentReport(c);
-  const cost = summarizeCost(await c.records.all(), c.policy.policy.llm?.pricing);
   const stale = plan ? await engine.staleness(plan) : [];
-  const status = { result: report.result, planHash: plan?.planHash, stale, workBranch: engine.state.workBranch, next: next ? { phase: next.key, step: next.step?.id, title: next.step?.title, status: next.status } : undefined, phases: report.phases.map((p) => ({ key: p.key, status: p.status })), pendingApprovals: report.approvals.pending, actions: report.developerActions.length, model: c.llm.describe(), usage: { calls: cost.calls, inputTokens: cost.inputTokens, outputTokens: cost.outputTokens, cost: cost.cost } };
+  const status = { result: report.result, planHash: plan?.planHash, stale, workBranch: engine.state.workBranch, next: next ? { phase: next.key, step: next.step?.id, title: next.step?.title, status: next.status } : undefined, phases: report.phases.map((p) => ({ key: p.key, status: p.status })), pendingApprovals: report.approvals.pending, actions: report.developerActions.length };
   if (ctx.json) { ctx.print(JSON.stringify(status, null, 2)); return 0; }
   ctx.print(`result: ${status.result}${plan ? `  plan ${plan.planHash.slice(0, 12)}${stale.length ? ` (STALE: ${stale.join('; ')})` : ''}` : '  (no plan yet)'}`);
   if (status.workBranch) ctx.print(`work branch: ${status.workBranch}`);
   ctx.print(`next: ${next ? `${next.key} ${next.step?.id ?? ''} ${next.step?.title ?? ''} [${next.status}]` : 'nothing (complete)'}`);
   ctx.print(table(report.phases.map((p) => [p.key, p.title, p.status, p.attempts || ''] ), ['phase', 'title', 'status', 'gate attempts']));
-  ctx.print(`approvals pending: ${status.pendingApprovals}; developer actions: ${status.actions}; model: ${status.model.mode}/${status.model.provider}; tokens ${cost.inputTokens}/${cost.outputTokens}`);
+  ctx.print(`approvals pending: ${status.pendingApprovals}; developer actions: ${status.actions}`);
   return 0;
 }
 

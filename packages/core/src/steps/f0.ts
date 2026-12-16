@@ -95,7 +95,7 @@ const F0_2: StepExecutor = {
       cloud: { current: usesCloud ? cloudVersionOf(r.poms[0]!) ?? r.poms.map(cloudVersionOf).find(Boolean) : undefined, target: usesCloud && target ? policy.cloud?.trains?.[target]?.version : undefined },
       enterprise: { parent: enterprise?.coordinate },
       changeRequest: cr, tools: { maven: envData?.maven, rewritePlugin: policy.tools.rewrite.plugin },
-      localStart: ui.localStart ?? { possible: false }, deploymentCeiling: ceiling, llmMode: policy.llm?.mode ?? 'off',
+      localStart: ui.localStart ?? { possible: false }, deploymentCeiling: ceiling,
       conflicts, missing,
     };
     await ctx.fs.writeJson(PATHS.inputs, inputs);
@@ -184,7 +184,7 @@ const F0_8: StepExecutor = {
   id: 'F0.8', async run(ctx) {
     const inputs = needInputs(ctx);
     const inventory = await ctx.evidence.artifact<Inventory>(ctx.key, 'F0.4', 'inventory.json');
-    const facts = projectFacts(ctx.policy, inputs, inventory, ctx.llm.available);
+    const facts = projectFacts(ctx.policy, inputs, inventory);
     let plan: UpgradePlan;
     try { plan = compilePlan({ ctx: { policy: ctx.policy, inputs, inventory, knowledge: ctx.knowledge, facts }, runbook: ctx.runbook, registry: ctx.registry, now: ctx.now }); }
     catch (e) {

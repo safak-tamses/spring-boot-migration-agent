@@ -1,8 +1,7 @@
 import {
-  checkRegistry, formatReport, minorOf, SbuError, summarizeCost, writeReport, ALL_EXECUTORS, GATE_EVALUATORS, PATHS,
-  type Approval, type Composed, type LlmRecord, type ReportFormat, type UpgradeReport,
+  checkRegistry, formatReport, minorOf, SbuError, writeReport, ALL_EXECUTORS, GATE_EVALUATORS, PATHS,
+  type Approval, type Composed, type ReportFormat, type UpgradeReport,
 } from '@spring-upgrade/core';
-import { describeModels } from '@spring-upgrade/core/node';
 import { table } from '../io.js';
 import { currentReport, matchId, type CliContext } from '../runtime.js';
 
@@ -25,11 +24,7 @@ async function guideText(c: Composed, r: UpgradeReport, id: string | undefined, 
   const a = id ? matchId(r.developerActions, id, (x) => x.id, 'action') : r.developerActions.find((x) => x.blocking) ?? r.developerActions[0];
   if (!a) return 'no open developer actions';
   const base = `${a.title}\nphase: ${a.phaseKey}${a.stepId ? ` / ${a.stepId}` : ''}\nreason: ${a.reason}\nowner: ${a.owner}${a.location ? `\nlocation: ${a.location}` : ''}\ninstruction: ${a.instruction}\nverification: ${a.verification}`;
-  if (!c.llm.available) return base;
-  try {
-    const res = await c.llm.run<{ steps: string[] }>({ slot: 'guide', phaseKey, tier: 'small', system: 'Give concise developer steps for this upgrade action, grounded only in the given action. JSON only.', prompt: `${base}\nReply {"steps":["..."]}`, validate: (v) => Array.isArray((v as { steps?: unknown })?.steps) ? [] : ['steps[] required'] });
-    return res.ok && res.value ? `${base}\n\nsuggested steps (model, ${res.record.model}):\n${res.value.steps.map((s, i) => `  ${i + 1}. ${s}`).join('\n')}` : base;
-  } catch { return base; }
+  return base;
 }
 
 export async function cmdGuide(ctx: CliContext): Promise<number> {
@@ -78,15 +73,9 @@ export async function cmdApprove(ctx: CliContext): Promise<number> {
 export async function cmdExplain(ctx: CliContext): Promise<number> {
   const c = await ctx.core();
   const r = await currentReport(c);
-  const question = ctx.args.join(' ') || 'Why is the upgrade blocked and what happens next?';
   const blocked = r.phases.filter((p) => ['Blocked', 'Fixing', 'Failed'].includes(p.status));
-  const facts = { result: r.result, blocked: blocked.map((p) => ({ key: p.key, status: p.status, steps: p.steps.filter((s) => s.status === 'Blocked' || s.status === 'Failed') })), actions: r.developerActions.slice(0, 10).map((a) => ({ id: a.id, title: a.title, instruction: a.instruction })), failedGates: r.validation.failedGates };
   const deterministic = `result: ${r.result}\n${blocked.map((p) => `${p.key} ${p.status}: ${p.steps.filter((s) => s.status === 'Blocked' || s.status === 'Failed').map((s) => `${s.id} ${s.summary ?? ''}`).join('; ')}`).join('\n') || 'nothing blocked'}\n${r.developerActions.slice(0, 5).map((a) => `- ${a.title}: ${a.instruction}`).join('\n')}`;
-  if (!c.llm.available) { ctx.print(deterministic); return 0; }
-  try {
-    const res = await c.llm.run<{ answer: string; references: string[] }>({ slot: 'explain', phaseKey: 'explain', tier: 'small', system: 'Answer only from the report facts given; cite phase/step/gate ids. JSON only.', prompt: `Question: ${question}\nFacts: ${JSON.stringify(facts)}\nReply {"answer":"...","references":["J1/F3 F3.3"]}`, validate: (v) => typeof (v as { answer?: unknown })?.answer === 'string' ? [] : ['answer required'] });
-    ctx.print(res.ok && res.value ? `${res.value.answer}\n(references: ${res.value.references?.join(', ') ?? '-'}; model ${res.record.model})` : deterministic);
-  } catch { ctx.print(deterministic); }
+  ctx.print(deterministic);
   return 0;
 }
 
@@ -115,25 +104,6 @@ export async function cmdVersions(ctx: CliContext): Promise<number> {
   return 0;
 }
 
-export async function cmdModels(ctx: CliContext): Promise<number> {
-  const c = await ctx.core();
-  const d = await describeModels(c);
-  if (ctx.json) { ctx.print(JSON.stringify(d, null, 2)); return 0; }
-  ctx.print(`mode: ${d.mode}${d.replayOnly ? ' (replay only)' : ''}\nprovider: ${d.provider}\nsmall: ${d.small ?? '-'}\ndefault: ${d.default ?? '-'}\nallowed: ${d.allowed.join(', ') || 'none'}${d.catalogue ? `\ncatalogue: ${d.catalogue.join(', ')}` : ''}`);
-  return 0;
-}
-
-export async function allRecords(c: Composed): Promise<LlmRecord[]> { return c.records.all(); }
-
-export async function cmdCost(ctx: CliContext): Promise<number> {
-  const c = await ctx.core();
-  const s = summarizeCost(await allRecords(c), c.policy.policy.llm?.pricing);
-  if (ctx.json) { ctx.print(JSON.stringify(s, null, 2)); return 0; }
-  if (!s.rows.length) { ctx.print('no model calls recorded'); return 0; }
-  ctx.print(table(s.rows.map((r) => [r.slot, r.model, r.calls, r.replayed, r.inputTokens, r.outputTokens, r.cost === undefined ? 'n/a' : `$${r.cost.toFixed(4)}`]), ['slot', 'model', 'calls', 'replayed', 'input', 'output', 'cost']));
-  ctx.print(s.priced ? `total: ${s.inputTokens} in / ${s.outputTokens} out, $${s.cost!.toFixed(4)}` : `total: ${s.inputTokens} in / ${s.outputTokens} out; cost unavailable (no pricing for ${s.unpricedModels.join(', ')})`);
-  return 0;
-}
 
 export async function cmdVerifyRegistry(ctx: CliContext): Promise<number> {
   const { defaultRegistry, parseRunbook, EMBEDDED_RUNBOOK } = await import('@spring-upgrade/core');

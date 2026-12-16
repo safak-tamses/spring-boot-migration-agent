@@ -8,7 +8,7 @@ import { KnowledgeView } from '../src/knowledge/view.js';
 import { policy } from './helpers.js';
 import type { PlanContext, ProjectFacts } from '../src/planner/types.js';
 
-const facts = (o: Partial<ProjectFacts> = {}): ProjectFacts => ({ usesCloud: false, configServer: false, configClient: false, sleuth: false, springfox: false, enterpriseParent: false, localStart: true, llmMode: 'off', llmAvailable: false, technologies: [], dependencies: [], jdkMentions: [], findings: {}, ...o });
+const facts = (o: Partial<ProjectFacts> = {}): ProjectFacts => ({ usesCloud: false, configServer: false, configClient: false, sleuth: false, springfox: false, enterpriseParent: false, localStart: true, technologies: [], dependencies: [], jdkMentions: [], findings: {}, ...o });
 const ctx = (o: Partial<ProjectFacts> = {}, java = 17): PlanContext => ({ policy: policy(), inputs: { java: { current: java } } as never, knowledge: new KnowledgeView(undefined, {}), facts: facts(o) });
 
 test('stopsBetween never skips an intermediate stop and rejects downgrades/same minor', () => {

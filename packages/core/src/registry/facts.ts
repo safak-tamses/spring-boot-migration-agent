@@ -3,7 +3,7 @@ import type { KnowledgeView } from '../knowledge/view.js';
 import type { LoadedPolicy } from '../policy/types.js';
 import type { ProjectFacts, ResolvedInputs } from '../planner/types.js';
 
-export function projectFacts(policy: LoadedPolicy, inputs: ResolvedInputs | undefined, inventory: Inventory | undefined, llmAvailable: boolean): ProjectFacts {
+export function projectFacts(policy: LoadedPolicy, inputs: ResolvedInputs | undefined, inventory: Inventory | undefined): ProjectFacts {
   const tech = new Set(inventory?.technologies ?? []);
   const deps = inventory?.dependencies ?? [];
   return {
@@ -14,8 +14,6 @@ export function projectFacts(policy: LoadedPolicy, inputs: ResolvedInputs | unde
     springfox: tech.has('springfox'),
     enterpriseParent: inputs?.boot.source === 'enterprise-parent',
     localStart: !!inputs?.localStart.possible,
-    llmMode: policy.policy.llm?.mode ?? 'off',
-    llmAvailable,
     technologies: [...tech].sort(),
     dependencies: deps,
     jdkMentions: [...(inventory?.files.infra ?? []), ...(inventory?.files.ci ?? [])],

@@ -1,6 +1,5 @@
 import type { Approval } from '../approvals.js';
 import type { CommitInfo } from '../engine/git.js';
-import type { LlmRecord } from '../llm/records.js';
 import type { JumpFacts, PlannedPhase, UpgradePlan } from '../planner/types.js';
 
 export interface StepFact { status: string; data?: Record<string, unknown>; files: Record<string, unknown>; commit?: string }
@@ -28,7 +27,6 @@ export interface GateFacts {
   envJson: boolean;
   approvals: Approval[];
   slotsBound: string[];
-  llmRecords: LlmRecord[];
   treeHash?: string;
 }
 

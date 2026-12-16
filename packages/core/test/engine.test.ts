@@ -55,7 +55,7 @@ tools: { rewrite: { plugin: "6.46.1", recipes: { "3.3->3.4": { recipe: "R", arti
 const INPUTS: ResolvedInputs = {
   version: 1, repo: { root: '.', baseBranch: 'main', currentBranch: 'main', workBranch: 'upgrade/test' }, buildTool: 'maven', wrapper: false, modules: [''],
   boot: { source: 'parent', version: '3.3.2', minor: '3.3', refs: [], effective: {} }, target: { minor: '3.4', pin: '3.4.13' }, java: { current: 17, target: 17, modules: {} },
-  cloud: {}, enterprise: {}, tools: {}, localStart: { possible: false }, llmMode: 'off', conflicts: [], missing: [],
+  cloud: {}, enterprise: {}, tools: {}, localStart: { possible: false }, conflicts: [], missing: [],
 };
 
 /** Stub executors: write expected evidence; F0.2/F0.4/F0.8 produce inputs, inventory and the real compiled plan; F3.4 mutates. */
@@ -69,7 +69,7 @@ function stubs(): StepExecutor[] {
       if (e.id === 'F0.4') await ctx.artifact('inventory.json', { modules: [''], files: { sources: [], tests: [], resources: [], poms: [], infra: [], ci: [] }, dependencies: [], technologies: [], findings: [], counts: {} });
       if (e.id === 'F0.8') {
         const inv = await ctx.evidence.artifact(ctx.key, 'F0.4', 'inventory.json');
-        const plan = compilePlan({ ctx: { policy: ctx.policy, inputs: INPUTS, inventory: inv as never, knowledge: ctx.knowledge, facts: projectFacts(ctx.policy, INPUTS, inv as never, false) }, runbook: ctx.runbook, registry: ctx.registry });
+        const plan = compilePlan({ ctx: { policy: ctx.policy, inputs: INPUTS, inventory: inv as never, knowledge: ctx.knowledge, facts: projectFacts(ctx.policy, INPUTS, inv as never) }, runbook: ctx.runbook, registry: ctx.registry });
         await ctx.fs.writeJson(PATHS.planLock, plan);
       }
       if (e.id === 'F3.4') { await ctx.fs.write('src/App.java', `class App { int v = ${Date.now()}; }\n`); return { status: 'Passed', summary: 'rewritten', commitKind: 'automation' }; }
