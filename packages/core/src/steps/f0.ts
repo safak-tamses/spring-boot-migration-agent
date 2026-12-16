@@ -4,7 +4,7 @@ import { compilePlan } from '../planner/compile.js';
 import type { ResolvedInputs, UpgradePlan } from '../planner/types.js';
 import { scanInventory, type Inventory } from '../inventory/scan.js';
 import { javaFor, jdkHomeFor, targetAllowed, targetPin } from '../policy/chain.js';
-import { BOOT_BOM, CLOUD_BOM, cloudVersionOf, javaReleaseOf } from '../pom/boot.js';
+import { BOOT_BOM, bootNotEditable, CLOUD_BOM, cloudVersionOf, javaReleaseOf } from '../pom/boot.js';
 import { parseEffectivePom as parseEffective, type EffectiveProject } from '../pom/effective.js';
 import { projectFacts } from '../registry/facts.js';
 import { detectCurrentBoot } from '../targets/index.js';
@@ -55,6 +55,8 @@ const F0_2: StepExecutor = {
       bootVersion = effBoot[0];
     }
     if (stat.source === 'mixed') conflicts.push(`IN-03/IN-04: ${stat.reason}`);
+    const notEditable = bootNotEditable(r.poms, stat.refs);
+    if (notEditable && !stat.refs.some((x) => x.kind === 'enterprise-parent')) conflicts.push(`IN-03: ${notEditable}`);
     if (!bootVersion) missing.push(`IN-04: current Boot version unresolved (${stat.reason ?? 'no effective POM'})`);
     if (ui.declaredCurrentBoot && bootVersion && !bootVersion.startsWith(ui.declaredCurrentBoot)) conflicts.push(`IN-04: declared current Boot ${ui.declaredCurrentBoot} does not match the POM (${bootVersion}); the source project is not changed automatically`);
     const javaByModule: Record<string, string | undefined> = {};

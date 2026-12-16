@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import { existsSync } from 'node:fs';
 import * as path from 'node:path';
 import { describeTarget, EMBEDDED_POLICY_SOURCE, parsePolicy, PATHS, readUserInputs, renderEmbeddedPolicy, writeUserInputs, type EmbeddedPolicyPaths, type LoadedPolicy, type UserInputsPatch } from '@spring-upgrade/core';
-import { checkJavaHome, checkMavenHome, chooseTarget, detectJavaHome, detectMavenHome, managedPolicyPaths, openEngine, upgradeChoices } from '@spring-upgrade/core/node';
+import { baseBranchChoices, checkJavaHome, checkMavenHome, chooseBaseBranch, chooseTarget, detectJavaHome, detectMavenHome, managedPolicyPaths, openEngine, upgradeChoices } from '@spring-upgrade/core/node';
 import { Controller } from './controller.js';
 
 /** A Maven root is a workspace folder with its own root pom.xml (nested fixture POMs do not count). */
@@ -64,6 +64,24 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     return true;
   };
 
+  /**
+   * The upgrade branch is never opened on its own: the developer picks the branch it starts from (the checked-out one
+   * is first). Another branch is checked out now, with a clean tree only. False when cancelled.
+   */
+  const pickBase = async (): Promise<boolean> => {
+    const c = await controller.compose();
+    const { current, branches } = await baseBranchChoices(c);
+    if (!branches.length) throw new Error('no local Git branch: check out the branch to upgrade first');
+    const pick = await vscode.window.showQuickPick(
+      branches.map((b) => ({ label: b, description: b === current ? 'current branch' : undefined })),
+      { title: 'Create the upgrade branch from which branch?', placeHolder: 'upgrade/spring-boot-<version> is created from the branch you pick', ignoreFocusOut: true },
+    );
+    if (!pick) return false;
+    await chooseBaseBranch(c, pick.label, controller.decider);
+    output.appendLine(`Base branch: ${pick.label}${pick.label !== current ? ` (checked out; was ${current ?? 'detached'})` : ''}.`);
+    return true;
+  };
+
   /** Show the standard versions above the project's version; the chosen one is recorded. False when cancelled. */
   const pickTarget = async (): Promise<boolean> => {
     const c = await controller.compose();
@@ -72,6 +90,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       token.onCancellationRequested(() => ac.abort());
       return upgradeChoices(c, { signal: ac.signal, log: (m) => output.appendLine(m) });
     });
+    if (choices.blocked) {
+      output.appendLine(`Cannot upgrade this project: ${choices.blocked}.`);
+      output.show(true);
+      vscode.window.showErrorMessage(`Spring Upgrade: ${choices.blocked}.`);
+      return false;
+    }
     if (!choices.current) {
       const v = await vscode.window.showInputBox({ title: 'Current Spring Boot version', prompt: `The version could not be read from the POM (${choices.reason ?? 'unknown'}). Enter it; the baseline verifies it.`, ignoreFocusOut: true, validateInput: (x) => /^\d+\.\d+\.\d+$/.test(x) ? undefined : 'use x.y.z' });
       if (!v) return false;
@@ -98,7 +122,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     const c = await controller.compose();
     // A started upgrade continues with its target; otherwise the developer picks the version first.
     const started = c.fs.exists(PATHS.planLock) || c.fs.exists(PATHS.state);
-    if (!started && !(await pickTarget())) return;
+    if (!started && (!(await pickBase()) || !(await pickTarget()))) return;
     await controller.run({ kind: 'end' });
   });
   cmd('sbu.configurePaths', () => askPaths(true));
@@ -106,7 +130,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     if (!(await askPaths(false))) return;
     const c = await controller.compose();
     if (c.fs.exists(PATHS.planLock)) { vscode.window.showWarningMessage('Spring Upgrade: an upgrade is already planned; its target cannot change (restart J0/F0 before the work branch exists to choose again).'); return; }
-    await pickTarget();
+    if (await pickBase()) await pickTarget();
   });
   cmd('sbu.run', () => controller.run({ kind: 'end' }));
   cmd('sbu.runNext', () => controller.run({ kind: 'next' }));

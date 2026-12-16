@@ -28,6 +28,12 @@ export class GitOps {
 
   async head(): Promise<string> { return this.git(['rev-parse', 'HEAD']); }
 
+  /** Local branch names, sorted. */
+  async localBranches(): Promise<string[]> {
+    const out = await this.git(['for-each-ref', '--format=%(refname:short)', 'refs/heads'], true);
+    return (out ?? '').split('\n').map((l) => l.trim()).filter(Boolean).sort();
+  }
+
   async branchExists(name: string): Promise<boolean> {
     const r = await this.exec.run('git', ['show-ref', '--verify', '--quiet', `refs/heads/${name}`], { cwd: this.root });
     return r.code === 0;

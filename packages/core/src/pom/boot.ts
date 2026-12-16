@@ -36,6 +36,18 @@ export function bootRefOf(pom: PomFile, enterpriseParents: readonly string[] = [
   return { pom: pom.path, kind: 'none' };
 }
 
+/**
+ * Why the Boot version cannot be changed in this repository, or undefined when a POM declares it (starter parent,
+ * spring-boot-dependencies import or spring-boot.version property). Typical case: a company parent POM that inherits
+ * Spring Boot; its own version decides the Boot version.
+ */
+export function bootNotEditable(poms: PomFile[], refs: BootRef[]): string | undefined {
+  if (refs.length) return undefined;
+  const parent = poms[0]?.parent();
+  const from = parent ? `the parent POM ${ga(parent)}:${parent.version ?? '?'}` : 'outside this repository';
+  return `no POM in this repository declares the Spring Boot version (no spring-boot-starter-parent, no spring-boot-dependencies import, no spring-boot.version property); it is inherited from ${from}, so the agent cannot change it here`;
+}
+
 export function cloudVersionOf(pom: PomFile): string | undefined {
   const d = pom.dependencies('dependencyManagement').find((x) => ga(x) === CLOUD_BOM);
   return d?.version ?? pom.properties()['spring-cloud.version'];

@@ -35,18 +35,22 @@ test('help lists the deterministic wizard and init with Maven/JDK paths', () => 
   assert.doesNotMatch(helpText(), /Confluence token|SBU_CONFLUENCE_TOKEN|ARTIFACTORY/);
 });
 
-test('first run asks only the Maven path, the JDK path and the target; the policy is embedded and git-ignored', async () => {
+test('first run asks only the Maven path, the JDK path, the base branch and the target; the policy is embedded and git-ignored', async () => {
   const root = bare('3.3.2');
+  const current = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
+  execFileSync('git', ['branch', 'release/1.0'], { cwd: root });
   const t = tools();
   const runner = new FakeRunner();
   runner.effectivePom = effectivePomFor('3.3.2');
-  const p = new ScriptedPrompter([{ text: t.maven }, { text: t.jdk }, { select: /^3\.5\.16$/ }]);
+  const p = new ScriptedPrompter([{ text: t.maven }, { text: t.jdk }, { select: /^release\/1\.0$/ }, { select: /^3\.5\.16$/ }]);
   const cap = captureIo(root, { PATH: '' });
   await main(['wizard', '--repo', root], cap.io, { prompter: p, compose: composeWith(runner) });
   assert.equal(p.remaining, 0, cap.text());
-  assert.deepEqual(p.asked.map((a) => a.kind), ['text', 'text', 'select'], 'no other question is asked');
+  assert.deepEqual(p.asked.map((a) => a.kind), ['text', 'text', 'select', 'select'], 'no other question is asked');
+  // The upgrade branch starts from a branch the developer picks; the checked-out one is offered first.
+  assert.deepEqual(p.asked[2]!.choices, [current, 'release/1.0']);
   // Only standard versions above 3.3.2 are offered.
-  assert.deepEqual(p.asked[2]!.choices, ['3.4.5', '3.5.8', '3.5.16', '4.1.1']);
+  assert.deepEqual(p.asked[3]!.choices, ['3.4.5', '3.5.8', '3.5.16', '4.1.1']);
   const policy = readFileSync(path.join(root, '.spring-upgrade/policy/policy.yaml'), 'utf8');
   assert.match(policy, new RegExp(`home: "${t.maven.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')}"`));
   assert.match(policy, /standardVersions: \["2\.7\.11", "3\.1\.5", "3\.2\.5", "3\.3\.2", "3\.4\.5", "3\.5\.8", "3\.5\.16", "4\.1\.1"\]/);
@@ -54,21 +58,22 @@ test('first run asks only the Maven path, the JDK path and the target; the polic
   assert.equal(execFileSync('git', ['check-ignore', '.spring-upgrade/policy/policy.yaml'], { cwd: root, encoding: 'utf8' }).trim(), '.spring-upgrade/policy/policy.yaml');
   const ui = JSON.parse(readFileSync(path.join(root, '.spring-upgrade/user-inputs.json'), 'utf8'));
   assert.equal(ui.targetBoot, '3.5.16');
+  assert.equal(ui.baseBranch, 'release/1.0');
   assert.deepEqual(ui.localStart, { possible: false });
   // The engine ran with the policy's Maven, never a Confluence/Artifactory call.
   assert.ok(runner.calls.some((c) => c.command === 'mvn'), cap.text());
   assert.doesNotMatch(cap.text(), /confluence|artifactory/i);
 });
 
-test('later runs do not ask for paths again; a project on the highest version has nothing to choose', async () => {
+test('later runs do not ask for paths again; a project on the highest version has no target to choose', async () => {
   const root = bare('4.1.1');
   const t = tools();
   const cap = captureIo(root, { PATH: '' });
   assert.equal(await main(['init', '--repo', root, '--maven', t.maven, '--java', t.jdk], cap.io), 0, cap.text());
-  const p = new ScriptedPrompter([]);
+  const p = new ScriptedPrompter([{ select: 0 }]);
   const cap2 = captureIo(root, { PATH: '' });
   assert.equal(await main(['wizard', '--repo', root], cap2.io, { prompter: p, compose: composeWith(new FakeRunner()) }), 0, cap2.text());
-  assert.equal(p.asked.length, 0);
+  assert.deepEqual(p.asked.map((a) => a.kind), ['select'], 'only the base branch; no path question again');
   assert.match(cap2.text(), /nothing to upgrade/);
 });
 
@@ -96,4 +101,21 @@ test('init refuses a JDK older than 17 and a directory without Maven', async () 
   assert.match(cap.text(), /no Maven executable/);
   assert.match(cap.text(), /JDK 11; JDK 17 or newer is required/);
   assert.equal(existsSync(path.join(root, '.spring-upgrade/policy/policy.yaml')), false);
+});
+
+test('a project whose Boot version comes from a company parent is refused before any branch or change', async () => {
+  const root = bare('3.3.2');
+  const pom = readFileSync(path.join(root, 'pom.xml'), 'utf8')
+    .replace(/<parent>[\s\S]*?<\/parent>/, '<parent><groupId>com.example</groupId><artifactId>company-parent</artifactId><version>7.0.0</version></parent>');
+  writeFileSync(path.join(root, 'pom.xml'), pom);
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qam', 'company parent'], { cwd: root, stdio: 'ignore' });
+  const t = tools();
+  assert.equal(await main(['init', '--repo', root, '--maven', t.maven, '--java', t.jdk], captureIo(root).io), 0);
+  const runner = new FakeRunner();
+  runner.effectivePom = effectivePomFor('3.3.2');
+  const cap = captureIo(root, { PATH: '' });
+  const code = await main(['wizard', '--repo', root], cap.io, { prompter: new ScriptedPrompter([{ select: 0 }]), compose: composeWith(runner) });
+  assert.notEqual(code, 0);
+  assert.match(cap.text(), /inherited from the parent POM com\.example:company-parent:7\.0\.0/);
+  assert.equal(execFileSync('git', ['branch', '--list', 'upgrade/*'], { cwd: root, encoding: 'utf8' }).trim(), '');
 });

@@ -3,7 +3,8 @@ import { PATHS } from '../engine/paths.js';
 import type { UpgradePlan } from '../planner/types.js';
 import { jdkHomeFor } from '../policy/chain.js';
 import { isPlaceholder } from '../policy/load.js';
-import { javaReleaseOf, CLOUD_BOM } from '../pom/boot.js';
+import { bootNotEditable, javaReleaseOf, CLOUD_BOM } from '../pom/boot.js';
+import { SbuError } from '../errors.js';
 import { resolveEffectiveBoot } from '../pom/effective.js';
 import { ga } from '../pom/pom-file.js';
 import { collectRepoFiles } from '../pom/reactor.js';
@@ -20,6 +21,8 @@ export interface UpgradeChoices {
   options: TargetOption[];
   /** A locked plan of an upgrade in progress: it continues, no new target is chosen. */
   inProgress?: UpgradePlan;
+  /** The project cannot be upgraded here (e.g. Boot inherited from a company parent); no target is offered. */
+  blocked?: string;
 }
 
 /**
@@ -48,6 +51,8 @@ export async function upgradeChoices(c: Composed, opts: { signal?: AbortSignal; 
     }
   }
   current ??= ui.declaredCurrentBoot;
+  const blocked = stat.refs.some((r) => r.kind === 'enterprise-parent') ? undefined : bootNotEditable(repo.poms, stat.refs);
+  if (blocked && !inProgress) return { current, reason: blocked, options: [], blocked };
   const usesCloud = repo.poms.some((p) => p.allDependencies().some((d) => ga(d) === CLOUD_BOM || d.groupId === 'org.springframework.cloud'));
   return { current, reason: current ? undefined : reason, options: targetOptions(c.policy.policy, current, { usesCloud }), inProgress: inProgress ?? undefined };
 }
@@ -60,4 +65,27 @@ export async function chooseTarget(c: Composed, options: TargetOption[], target:
   await selectTarget(c.fs, c.policy.policy, options, target);
   const ui = await readUserInputs(c.fs);
   return writeUserInputs(c.fs, c.policy.policy, { localStart: ui.localStart ?? { possible: false }, decidedBy });
+}
+
+export interface BaseBranchChoices { current?: string; branches: string[] }
+
+/** The local branches the upgrade branch can be created from; the checked-out one first. */
+export async function baseBranchChoices(c: Composed): Promise<BaseBranchChoices> {
+  const current = await c.git.currentBranch();
+  const all = await c.git.localBranches();
+  return { current, branches: [...(current ? [current] : []), ...all.filter((b) => b !== current && !b.startsWith('upgrade/spring-boot-'))] };
+}
+
+/**
+ * Record the developer's base branch (IN-01). A branch other than the checked-out one is checked out now, with a
+ * clean tree only, so the baseline, the target list and the upgrade branch all start from it.
+ */
+export async function chooseBaseBranch(c: Composed, branch: string, decidedBy: string): Promise<UserInputs> {
+  const current = await c.git.currentBranch();
+  if (branch !== current) {
+    const dirty = await c.git.dirty();
+    if (dirty.length) throw new SbuError('STATE', `cannot switch to ${branch}: the working tree has changes (${dirty.slice(0, 5).join(', ')}); commit or discard them first`);
+    await c.git.checkout(branch);
+  }
+  return writeUserInputs(c.fs, c.policy.policy, { baseBranch: branch, decidedBy });
 }

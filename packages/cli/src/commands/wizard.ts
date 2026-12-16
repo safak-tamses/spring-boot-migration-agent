@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import * as path from 'node:path';
-import { CancelledError, EXIT_CODES, SbuError, describeTarget, type RunResult } from '@spring-upgrade/core';
-import { checkJavaHome, checkMavenHome, chooseTarget, detectJavaHome, detectMavenHome, managedPolicyPath, managedPolicyPaths, upgradeChoices, writeManagedPolicy } from '@spring-upgrade/core/node';
+import { CancelledError, EXIT_CODES, PATHS, SbuError, describeTarget, type RunResult } from '@spring-upgrade/core';
+import { baseBranchChoices, checkJavaHome, checkMavenHome, chooseBaseBranch, chooseTarget, detectJavaHome, detectMavenHome, managedPolicyPath, managedPolicyPaths, upgradeChoices, writeManagedPolicy } from '@spring-upgrade/core/node';
 import { NonInteractivePrompter, TerminalPrompter, type Prompter } from '../prompt.js';
 import type { CliContext } from '../runtime.js';
 import { executeRun, printBlockers } from './run.js';
@@ -42,7 +42,17 @@ async function wizard(ctx: CliContext, p: Prompter): Promise<number> {
     }
   }
 
-  const c = await ctx.core();
+  let c = await ctx.core();
+  // 2. Base branch: the upgrade branch is created from the branch the developer picks (the checked-out one first).
+  const started = c.fs.exists(PATHS.planLock) || c.fs.exists(PATHS.state);
+  if (!started) {
+    const { current, branches } = await baseBranchChoices(c);
+    if (!branches.length) throw new SbuError('STATE', 'no local Git branch: check out the branch to upgrade first');
+    const base = await p.select('Create the upgrade branch from', branches.map((b) => ({ label: b, value: b, hint: b === current ? 'current branch' : undefined })), { default: 0 });
+    await chooseBaseBranch(c, base, ctx.decider());
+    say(`Base branch: ${base}${base !== current ? ` (checked out; was ${current ?? 'detached'})` : ''}.`);
+    c = await ctx.core();
+  }
   const choices = await upgradeChoices(c, { signal: ctx.signal, log: (m) => say(m) });
   let result: RunResult;
   if (choices.inProgress) {
@@ -50,6 +60,7 @@ async function wizard(ctx: CliContext, p: Prompter): Promise<number> {
     say(`Continuing the upgrade ${choices.inProgress.current.version} → ${choices.inProgress.target.pin}.`);
   } else {
     // 2. Target: the only decision the developer makes.
+    if (choices.blocked) throw new SbuError('UNSUPPORTED', `cannot upgrade this project: ${choices.blocked}`);
     if (!choices.current) throw new SbuError('INPUT_INVALID', `current Spring Boot version could not be resolved (${choices.reason ?? 'unknown'}); declare it with sbu inputs --declared-current <x.y.z>`);
     const selectable = choices.options.filter((o) => o.selectable);
     say(`Current Spring Boot version: ${choices.current}`);
