@@ -11,7 +11,7 @@ export class Dashboard implements vscode.WebviewViewProvider {
     this.view = view;
     view.webview.options = { enableScripts: true };
     view.webview.onDidReceiveMessage((m: { command: string }) => {
-      const allowed = ['sbu.wizard', 'sbu.run', 'sbu.runNext', 'sbu.cancel', 'sbu.selectTarget', 'sbu.setInputs', 'sbu.openPolicy', 'sbu.openReport', 'sbu.selectModel', 'sbu.knowledgePropose', 'sbu.knowledgeLock'];
+      const allowed = ['sbu.start', 'sbu.run', 'sbu.runNext', 'sbu.cancel', 'sbu.selectTarget', 'sbu.configurePaths', 'sbu.openPolicy', 'sbu.openReport'];
       if (allowed.includes(m.command)) vscode.commands.executeCommand(m.command);
     });
     this.render();
@@ -32,12 +32,12 @@ h3{margin:8px 0 4px}.kv{display:grid;grid-template-columns:auto 1fr;gap:2px 8px}
 button{margin:2px;padding:3px 8px;background:var(--vscode-button-background);color:var(--vscode-button-foreground);border:0;cursor:pointer}button[disabled]{opacity:.5}
 .err{color:var(--vscode-errorForeground)}</style></head><body>
 ${s.error ? `<p class="err">${esc(s.error)}</p>` : ''}
-<div>${btn('sbu.run', s.running ? 'Running…' : 'Run / resume', s.running)}${btn('sbu.runNext', 'Next step', s.running)}${btn('sbu.cancel', 'Pause', !s.running)}${btn('sbu.wizard', 'Guided wizard')}</div>
-<div class="kv"><b>Result</b><span>${esc(r?.result ?? '-')}</span><b>Source</b><span>${esc(r?.source?.version ?? '-')}</span><b>Target</b><span>${esc(r?.target ? `${r.target.minor} (${r.target.pin ?? '?'})` : 'not selected')}</span>
+<div>${btn('sbu.start', s.running ? 'Running…' : r?.target ? 'Continue upgrade' : 'Start upgrade…', s.running)}${btn('sbu.runNext', 'Next step', s.running)}${btn('sbu.cancel', 'Pause', !s.running)}</div>
+<div class="kv"><b>Result</b><span>${esc(r?.result ?? '-')}</span><b>Source</b><span>${esc(r?.source?.version ?? '-')}</span><b>Target</b><span>${esc(r?.target ? r.target.pin ?? r.target.minor : 'not selected')}</span>
 <b>Jumps</b><span>${esc((r?.jumps ?? []).map((j) => j.key).join(', ') || '-')}</span><b>Next</b><span>${esc(s.next ?? '-')}</span><b>Plan</b><span>${esc(s.planHash?.slice(0, 12) ?? 'not locked')}</span>
-<b>Approvals</b><span>${r ? `${r.approvals.pending} pending` : '-'}</span><b>Model</b><span>${esc(s.model)} · ${esc(this.c.usage())}</span></div>
-<div>${btn('sbu.selectTarget', 'Target…')}${btn('sbu.setInputs', 'Inputs…')}${btn('sbu.openPolicy', 'Policy')}${btn('sbu.openReport', 'Report')}${btn('sbu.selectModel', 'Model…')}${btn('sbu.knowledgePropose', 'Propose knowledge')}${btn('sbu.knowledgeLock', 'Lock knowledge')}</div>
-<h3>Phases</h3>${phases || '<i>No plan yet — run to start the baseline (F0).</i>'}
+<b>Waiting for you</b><span>${r ? `${r.approvals.pending} decision(s)` : '-'}</span></div>
+<div>${btn('sbu.selectTarget', 'Target…', s.running)}${btn('sbu.configurePaths', 'Maven / JDK paths…', s.running)}${btn('sbu.openPolicy', 'Policy')}${btn('sbu.openReport', 'Report')}</div>
+<h3>Phases</h3>${phases || '<i>No plan yet — Start upgrade picks the target version and runs.</i>'}
 <script nonce="${nonce}">const vs=acquireVsCodeApi();document.querySelectorAll('button[data-cmd]').forEach(b=>b.addEventListener('click',()=>vs.postMessage({command:b.dataset.cmd})));</script>
 </body></html>`;
   }

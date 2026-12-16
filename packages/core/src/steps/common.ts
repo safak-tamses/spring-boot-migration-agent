@@ -1,4 +1,5 @@
-import type { Approval, ApprovalRequest } from '../approvals.js';
+import type { Approval, ApprovalKind, ApprovalRequest } from '../approvals.js';
+import type { Policy } from '../policy/types.js';
 import { SbuError } from '../errors.js';
 import type { StepOutcome } from '../engine/types.js';
 import { collectRepoFiles } from '../pom/reactor.js';
@@ -25,10 +26,29 @@ export function approveAction(a: Approval, verification = 'approval recorded'): 
   return { title: a.title, reason: 'human decision required', owner: 'developer', instruction: `Review and run: sbu approve ${a.id}${fields} (or --reject --note "<why>")`, verification, blocking: true, approvalId: a.id };
 }
 
-/** Request approvals; returns a Blocked/Failed outcome when any is pending/rejected, otherwise undefined. */
+/** Identity recorded for approvals the policy gives (approvals.auto). */
+export const POLICY_DECIDER = 'policy (deterministic)';
+
+/** True when the policy records this kind of approval itself instead of waiting for the developer. */
+export function autoApproves(policy: Policy, kind: ApprovalKind): boolean {
+  return policy.approvals?.auto === true && !(policy.approvals.human ?? []).includes(kind);
+}
+
+/**
+ * Request approvals; returns a Blocked/Failed outcome when any is pending/rejected, otherwise undefined.
+ * With approvals.auto, a new pending request is recorded as approved by the policy (its required fields say so);
+ * only the kinds in approvals.human wait for a developer decision. A rejection is never overridden.
+ */
 export async function awaitApprovals(ctx: StepContext, reqs: ApprovalRequest[], data?: Record<string, unknown>): Promise<{ outcome?: StepOutcome; approvals: Approval[] }> {
   const approvals: Approval[] = [];
-  for (const r of reqs) approvals.push(await ctx.approvals.request(r));
+  for (const r of reqs) {
+    let a = await ctx.approvals.request(r);
+    const fields = a.required ?? [];
+    if (a.status === 'pending' && autoApproves(ctx.policy.policy, a.kind) && fields.every((f) => !f.pattern)) {
+      a = await ctx.approvals.decide(a.id, 'approved', { by: POLICY_DECIDER, note: 'recorded by the policy (approvals.auto)', data: Object.fromEntries(fields.map((f) => [f.name, `policy: ${f.description}`])) });
+    }
+    approvals.push(a);
+  }
   const rejected = approvals.filter((a) => a.status === 'rejected');
   if (rejected.length) return { approvals, outcome: failed(`rejected: ${rejected.map((a) => `${a.title} (${a.note ?? ''})`).join('; ')}`, { ...data, approvals: approvals.map(summaryOf) }, rejected.map((a) => ({ title: `Rejected: ${a.title}`, reason: a.note ?? 'rejected', owner: 'developer', instruction: 'Resolve the reason for rejection, then restart the phase with sbu restart', verification: 'phase restarted', blocking: true, approvalId: a.id }))) };
   const pending = approvals.filter((a) => a.status === 'pending');

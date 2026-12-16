@@ -3,27 +3,27 @@ import { PATHS } from '../engine/paths.js';
 import { compilePlan } from '../planner/compile.js';
 import type { ResolvedInputs, UpgradePlan } from '../planner/types.js';
 import { scanInventory, type Inventory } from '../inventory/scan.js';
-import { javaFor } from '../policy/chain.js';
+import { javaFor, jdkHomeFor, targetAllowed, targetPin } from '../policy/chain.js';
 import { BOOT_BOM, CLOUD_BOM, cloudVersionOf, javaReleaseOf } from '../pom/boot.js';
 import { parseEffectivePom as parseEffective, type EffectiveProject } from '../pom/effective.js';
 import { projectFacts } from '../registry/facts.js';
 import { detectCurrentBoot } from '../targets/index.js';
 import { hashOf } from '../util/hash.js';
-import { compareMinors, minorOf } from '../util/version.js';
+import { compareVersions, minorOf } from '../util/version.js';
 import type { StepExecutor } from './context.js';
 import { awaitApproval, awaitApprovals, failed, lifecycleOutcome, needInputs, passed, repo, runLifecycle } from './common.js';
 import { lifecycleEvidence } from './maven.js';
 import { logSignatures } from '../node/app.js';
 import { startApp } from './runtime.js';
 import { bootVersionOfParent } from './parent-boot.js';
-import { recipeAlternative, splitRecipes } from '../policy/suggest.js';
+import { recipeAlternative, splitRecipes } from '../policy/recipes.js';
 
 import { measureEnvironment, parseJavaRelease } from './env.js';
 export { parseJavaRelease };
 
 const F0_1: StepExecutor = {
   id: 'F0.1', async run(ctx) {
-    if (!Object.keys(ctx.policy.policy.java.jdkHomes).length) return failed('no JDK configured in policy java.jdkHomes', {}, [{ title: 'Configure JDK homes', reason: 'F0.1 needs at least one JDK', owner: 'platform', instruction: 'Set java.jdkHomes.<release> in policy.yaml to approved JDK installations', verification: 'sbu run', blocking: true }]);
+    if (!Object.keys(ctx.policy.policy.java.jdkHomes ?? {}).length && !ctx.policy.policy.java.home) return failed('no JDK configured in the policy (java.home)', {}, [{ title: 'Configure the JDK', reason: 'F0.1 needs a JDK', owner: 'developer', instruction: 'Set java.home in the policy to a JDK 17+ installation', verification: 'sbu run', blocking: true }]);
     const m = await measureEnvironment(ctx.exec, ctx.maven, ctx.policy, (ctx.args.javaReleases as number[] | undefined) ?? [], ctx.signal);
     await ctx.artifact('env.json', { ...m.env, envHash: m.envHash, jdkHomes: m.jdkHomes });
     if (m.problems.length) return failed(`environment problems: ${m.problems.join('; ')}`, { envHash: m.envHash, problems: m.problems }, m.problems.map((p) => ({ title: p, reason: 'F0.1 environment fingerprint', owner: 'platform', instruction: 'Install/configure the JDK or Maven named by the policy', verification: 'sbu run', blocking: true })));
@@ -41,7 +41,7 @@ const F0_2: StepExecutor = {
     const missing: string[] = [];
     const stat = detectCurrentBoot(r.poms, policy.enterprise?.parents ?? []);
     const staticJava = parseJavaRelease(javaReleaseOf(r.poms[0]!));
-    const eff = await ctx.maven.run(['help:effective-pom', '-Doutput=target/sbu-effective-pom.xml'], { jdk: staticJava && policy.java.jdkHomes[String(staticJava)] ? staticJava : undefined, signal: ctx.signal, timeoutMs: 600000 });
+    const eff = await ctx.maven.run(['help:effective-pom', '-Doutput=target/sbu-effective-pom.xml'], { jdk: staticJava && jdkHomeFor(policy, staticJava) ? staticJava : undefined, signal: ctx.signal, timeoutMs: 600000 });
     await ctx.log('effective-pom.log', eff.stdout + eff.stderr);
     let effective: EffectiveProject[] = [];
     if (eff.code === 0 && ctx.fs.exists('target/sbu-effective-pom.xml')) {
@@ -64,9 +64,12 @@ const F0_2: StepExecutor = {
     const currentJava = javas[0] ?? staticJava;
     if (!currentJava) missing.push('IN-06: current Java release unresolved');
     const target = ui.targetBoot ? minorOf(ui.targetBoot) : undefined;
-    if (!target) missing.push('IN-05: target Boot minor not selected (sbu target <minor>)');
-    else if (!policy.chain.allowedTargets.includes(target)) conflicts.push(`IN-05: ${target} is not an allowed target`);
-    else if (bootVersion && compareMinors(target, bootVersion) <= 0) conflicts.push(`IN-05: target ${target} is not above current ${minorOf(bootVersion)}`);
+    const targetVersion = ui.targetBoot ? targetPin(policy, ui.targetBoot) : undefined;
+    const notAllowed = ui.targetBoot ? targetAllowed(policy, ui.targetBoot) : undefined;
+    if (!target) missing.push('IN-05: target Boot version not selected (sbu target <version>)');
+    else if (notAllowed) conflicts.push(`IN-05: ${notAllowed}`);
+    else if (!targetVersion) conflicts.push(`IN-05: no exact version for target ${target}`);
+    else if (bootVersion && compareVersions(targetVersion, bootVersion) <= 0) conflicts.push(`IN-05: target ${targetVersion} is not above the current version ${bootVersion} (no downgrade)`);
     const currentBranch = await ctx.git.currentBranch();
     const baseBranch = ui.baseBranch ?? currentBranch;
     if (!baseBranch) missing.push('IN-01: base branch unresolved (detached HEAD); set it with sbu inputs --base-branch');
@@ -76,7 +79,7 @@ const F0_2: StepExecutor = {
     const pattern = policy.changeRequest?.pattern ?? crSlot?.pattern;
     if (policy.changeRequest?.required && !cr) missing.push('IN-09: change request required by policy (sbu inputs --cr <id>)');
     if (cr && pattern && !new RegExp(pattern).test(cr)) conflicts.push(`IN-09: change request ${cr} does not match ${pattern}`);
-    if (!ui.localStart) missing.push('IN-11: local startup capability not declared (sbu inputs --local-start yes|no)');
+    // IN-11: without a declaration the agent does not start the application (deterministic default).
     const ceiling = ui.deploymentCeiling ?? policy.deployment?.ceiling;
     const enterprise = stat.refs.find((x) => x.kind === 'enterprise-parent');
     if (enterprise && !ctx.knowledge.bound('ENT_LIB_PINS')) missing.push('IN-08: enterprise parent detected but ENT_LIB_PINS knowledge is not approved/locked');
@@ -84,10 +87,10 @@ const F0_2: StepExecutor = {
     const usesCloud = r.poms.some((p) => p.dependencies('dependencyManagement').some((d) => `${d.groupId}:${d.artifactId}` === CLOUD_BOM));
     const inputs: ResolvedInputs = {
       version: 1,
-      repo: { root: '.', baseBranch, currentBranch, workBranch: target ? `upgrade/spring-boot-${target}${cr ? `-${cr.replace(/[^\w.-]/g, '')}` : ''}` : undefined },
+      repo: { root: '.', baseBranch, currentBranch, workBranch: target ? `upgrade/spring-boot-${targetVersion ?? target}${cr ? `-${cr.replace(/[^\w.-]/g, '')}` : ''}` : undefined },
       buildTool: 'maven', wrapper: r.wrapper, modules: r.modules,
       boot: { source: enterprise ? 'enterprise-parent' : stat.source, version: bootVersion, minor: bootVersion ? minorOf(bootVersion) : undefined, refs: stat.refs, effective: Object.fromEntries(effective.map((e) => [e.artifactId, e.boot ?? ''])) },
-      target: { minor: target, pin: target ? policy.boot.pins[target] : undefined },
+      target: { minor: target, pin: targetVersion },
       java: { current: currentJava, target: target ? Math.max(currentJava ?? 0, javaFor(policy, target) ?? 0) : undefined, modules: javaByModule },
       cloud: { current: usesCloud ? cloudVersionOf(r.poms[0]!) ?? r.poms.map(cloudVersionOf).find(Boolean) : undefined, target: usesCloud && target ? policy.cloud?.trains?.[target]?.version : undefined },
       enterprise: { parent: enterprise?.coordinate },
@@ -100,8 +103,8 @@ const F0_2: StepExecutor = {
     if (conflicts.length || missing.length) {
       return { status: 'Blocked', summary: `inputs incomplete: ${[...missing, ...conflicts].length} issue(s)`, data: { inputs }, actions: [...missing, ...conflicts].map((m) => ({ title: m, reason: conflicts.includes(m) ? 'input conflict' : 'missing input', owner: 'developer', instruction: m.includes('sbu ') ? m.replace(/^.*\((sbu [^)]+)\).*$/, 'Run: $1') : 'Resolve in the POM or with sbu target / sbu inputs, then sbu run', verification: 'F0.2 re-resolves inputs', blocking: true })) };
     }
-    const { outcome } = await awaitApproval(ctx, { kind: 'inputs', ref: `${ctx.key}/F0.2`, fingerprint: hashOf(inputs), title: `Approve resolved inputs: Boot ${bootVersion} → ${target} (Java ${currentJava}), base ${baseBranch}`, details: JSON.stringify(inputs, null, 2) }, { inputs });
-    return outcome ?? passed(`inputs resolved and approved: Boot ${bootVersion} → ${target}`, { inputs, inputsHash: hashOf(inputs) });
+    const { outcome } = await awaitApproval(ctx, { kind: 'inputs', ref: `${ctx.key}/F0.2`, fingerprint: hashOf(inputs), title: `Approve resolved inputs: Boot ${bootVersion} → ${targetVersion ?? target} (Java ${currentJava}), base ${baseBranch}`, details: JSON.stringify(inputs, null, 2) }, { inputs });
+    return outcome ?? passed(`inputs resolved and approved: Boot ${bootVersion} → ${targetVersion ?? target}`, { inputs, inputsHash: hashOf(inputs) });
   },
 };
 

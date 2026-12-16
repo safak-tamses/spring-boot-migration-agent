@@ -22,7 +22,7 @@ import type { StepContext, StepExecutor, StepServices } from '../steps/context.j
 import { shortId } from '../util/hash.js';
 import { commitMessage } from './git.js';
 import { EvidenceStore } from './evidence.js';
-import { LOCK_FILES, PATHS, RUNTIME_DIR, evidenceDir, phaseSequence } from './paths.js';
+import { LOCK_FILES, PATHS, POLICY_IGNORE, RUNTIME_DIR, RUNTIME_GITIGNORE, evidenceDir, phaseSequence } from './paths.js';
 import { compareByContent } from '../steps/patch-content.js';
 import { StateStore } from './state.js';
 import type { DeveloperAction, EngineEvent, GateResult, PhaseState, RunResult, RunUntil, StepOutcome, StepResult } from './types.js';
@@ -30,7 +30,6 @@ import type { DeveloperAction, EngineEvent, GateResult, PhaseState, RunResult, R
 export interface EngineOptions { executors?: StepExecutor[]; evaluators?: Record<string, GateEvaluator> }
 export interface RunOptions { signal?: AbortSignal; onEvent?: (e: EngineEvent) => void }
 
-const RUNTIME_GITIGNORE = ['logs/', 'cache/', 'archive/', 'state.json', '*.tmp', ''].join('\n');
 const MANUAL_STEPS = new Set(['F5.4']);
 
 /** Deterministic upgrade engine: runs the hashed plan phase by phase; never approves, pushes or skips. */
@@ -86,7 +85,7 @@ export class Engine {
     const out: string[] = [];
     if (plan.engineVersion !== ENGINE_VERSION) out.push(`engine version ${plan.engineVersion} != ${ENGINE_VERSION}`);
     if (plan.hashes.runbook !== this.s.runbook.hash) out.push('runbook changed');
-    // planHash ignores llm/confluence/artifactory; plans locked before it existed recorded the full file hash.
+    // planHash ignores llm settings; plans locked before it existed recorded the full file hash.
     if (plan.hashes.policy !== this.s.policy.planHash && plan.hashes.policy !== this.s.policy.hash) out.push('policy changed');
     // Knowledge locked with the plan must not change; slots bound later (required before F3/F6/F7/F8) are additions, not changes.
     const parse = (h: string): string[] => { try { const v = JSON.parse(h); return Array.isArray(v) ? v : []; } catch { return []; } };
@@ -202,7 +201,9 @@ export class Engine {
   }
 
   private async ensureRuntimeIgnore(): Promise<void> {
-    if (!this.s.fs.exists(PATHS.gitignore)) await this.s.fs.write(PATHS.gitignore, RUNTIME_GITIGNORE);
+    const text = await this.s.fs.readOptional(PATHS.gitignore);
+    if (text === undefined) await this.s.fs.write(PATHS.gitignore, RUNTIME_GITIGNORE);
+    else if (!text.split(/\r?\n/).includes(POLICY_IGNORE)) await this.s.fs.write(PATHS.gitignore, `${text.replace(/\s*$/, '\n')}${POLICY_IGNORE}\n`);
   }
 
   private async pomSnapshot(): Promise<PomSnapshot> {

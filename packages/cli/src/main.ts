@@ -14,13 +14,13 @@ const s = (name: string, description: string, valueName?: string): OptSpec => ({
 const b = (name: string, description: string): OptSpec => ({ name, type: 'boolean', description });
 
 export const COMMANDS: Command[] = [
-  { name: 'wizard', usage: 'sbu wizard [--choose-model] [global options]', summary: 'guided, numbered-choice terminal flow over the full upgrade workflow', options: [{ name: 'choose-model', type: 'boolean', description: 'offer the model choice (Copilot / local LLM / none) even when the policy already configures one' }], run: cmdWizard },
-  { name: 'init', usage: 'sbu init', summary: 'write an example policy (placeholders are not approved pins) if none exists', options: [], run: cmdInit },
-  { name: 'targets', usage: 'sbu targets [--refresh]', summary: 'list policy targets, pins, required jumps and catalog availability', options: [b('refresh', 'refresh the Artifactory catalog')], run: cmdTargets },
-  { name: 'target', usage: 'sbu target <minor>', summary: 'record a selectable policy target in user-inputs.json', options: [], run: cmdTarget },
+  { name: 'wizard', usage: 'sbu wizard [global options]', summary: 'asks the Maven and JDK paths once, shows the versions you can upgrade to and runs the upgrade', options: [s('maven', 'Maven installation directory', 'dir'), s('java', 'JDK 17+ directory', 'dir')], run: cmdWizard },
+  { name: 'init', usage: 'sbu init --maven <dir> --java <dir>', summary: 'write the embedded policy with your Maven and JDK paths (git-ignored)', options: [s('maven', 'Maven installation directory', 'dir'), s('java', 'JDK 17+ directory', 'dir')], run: cmdInit },
+  { name: 'targets', usage: 'sbu targets', summary: 'list the standard versions above the current version and their jumps', options: [], run: cmdTargets },
+  { name: 'target', usage: 'sbu target <version>', summary: 'record the target version (a standard version) in user-inputs.json', options: [], run: cmdTarget },
   { name: 'inputs', usage: 'sbu inputs [--base-branch b] [--cr id] [--local-start yes|no [--profile p] [--module m] [--health-url u]] [--ceiling env]', summary: 'show or record user inputs (IN-01/09/11/12)', options: [s('base-branch', 'base branch', 'branch'), s('cr', 'change request id', 'id'), s('local-start', 'local startup possible', 'yes|no'), s('profile', 'Spring profile', 'name'), s('module', 'module to start', 'dir'), s('health-url', 'health URL', 'url'), s('ceiling', 'intermediate deployment ceiling', 'env'), s('declared-current', 'declare the current Boot version', 'x.y.z')], run: cmdInputs },
-  { name: 'knowledge', usage: 'sbu knowledge <sync|refresh|propose|status|lock|info|clear>', summary: 'Confluence sync and knowledge proposal/approval/lock', options: [], run: cmdKnowledge },
-  { name: 'run', usage: 'sbu run [--next | --until F#|J#/F#] [--no-sync]', summary: 'run or resume the engine', options: [b('next', 'stop after one step'), s('until', 'stop after a phase', 'F#|J#/F#'), b('sync', 'sync Confluence knowledge first (default on)')], run: cmdRun },
+  { name: 'knowledge', usage: 'sbu knowledge <status|propose|lock>', summary: 'knowledge slots (bound by the policy; optional local knowledge files)', options: [], run: cmdKnowledge },
+  { name: 'run', usage: 'sbu run [--next | --until F#|J#/F#]', summary: 'run or resume the engine', options: [b('next', 'stop after one step'), s('until', 'stop after a phase', 'F#|J#/F#')], run: cmdRun },
   { name: 'status', usage: 'sbu status', summary: 'engine state, plan hash, next step, approvals and model usage', options: [], run: cmdStatus },
   { name: 'todo', usage: 'sbu todo', summary: 'work list by phase', options: [], run: cmdTodo },
   { name: 'actions', usage: 'sbu actions', summary: 'developer actions from the report', options: [], run: cmdActions },
@@ -29,7 +29,7 @@ export const COMMANDS: Command[] = [
   { name: 'approve', usage: 'sbu approve <id> [--reject --note "<why>"] [--field name=value]', summary: 'record a human decision', options: [b('reject', 'reject instead of approve'), s('note', 'decision note', 'text'), { name: 'field', type: 'list', valueName: 'name=value', description: 'required approval field' }], run: cmdApprove },
   { name: 'explain', usage: 'sbu explain [question]', summary: 'explain the current state from the report', options: [], run: cmdExplain },
   { name: 'report', usage: 'sbu report [--format md|json|pr] [--write]', summary: 'show (and write) the upgrade report', options: [s('format', 'md, json or pr', 'fmt'), b('write', 'write report files')], run: cmdReport },
-  { name: 'versions', usage: 'sbu versions [--refresh]', summary: 'policy pins vs. catalog versions (informational)', options: [b('refresh', 'refresh the catalog')], run: cmdVersions },
+  { name: 'versions', usage: 'sbu versions', summary: 'standard versions, stop pins, Cloud trains and OpenRewrite version of the policy', options: [], run: cmdVersions },
   { name: 'models', usage: 'sbu models', summary: 'LLM mode, provider, tiers and allowlist', options: [], run: cmdModels },
   { name: 'cost', usage: 'sbu cost', summary: 'model token usage and estimated cost', options: [], run: cmdCost },
   { name: 'restart', usage: 'sbu restart <J#/F#> --reason "<why>"', summary: 'reopen a Failed (STOPped) phase', options: [s('reason', 'restart reason', 'text')], run: cmdRestart },
@@ -46,8 +46,7 @@ export function helpText(command?: string): string {
     `sbu ${ENGINE_VERSION} — deterministic Spring Boot upgrade agent`, '', 'Usage: sbu <command> [options]', '', 'Commands:',
     ...COMMANDS.map((c) => `  ${c.name.padEnd(16)}${c.summary}`), `  ${'help'.padEnd(16)}show help (sbu help <command>)`, `  ${'version'.padEnd(16)}show version`, '',
     'Global options:', optionHelp(GLOBAL_OPTIONS), '',
-    'Credentials come from environment variables (SBU_CONFLUENCE_TOKEN, SBU_ARTIFACTORY_TOKEN, ANTHROPIC_API_KEY/OPENAI_API_KEY)',
-    'or from the wizard\'s masked prompt; they are never accepted as arguments or written to files.',
+    'The agent works only from its embedded policy: no Confluence or Artifactory connection, no model by default.',
     'Exit codes: 0 complete/paused, 2 blocked, 3 failed/STOP, 130 cancelled, 1 error.', '',
   ].join('\n');
 }

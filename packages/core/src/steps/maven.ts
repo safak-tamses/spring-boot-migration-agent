@@ -2,6 +2,8 @@ import * as path from 'node:path';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { SbuError } from '../errors.js';
 import type { Exec, RunResult } from '../exec.js';
+import { jdkHomeFor } from '../policy/chain.js';
+import { isPlaceholder } from '../policy/load.js';
 import type { LoadedPolicy } from '../policy/types.js';
 import { parseXml, childrenNamed } from '../pom/xml.js';
 import type { NodeFileSystem } from '../util/fs.js';
@@ -21,21 +23,35 @@ export function errorCode(message: string): string {
   return message.replace(/'[^']*'/g, "'_'").replace(/\b(class|symbol|method|variable|package)\s+[\w.$<>]+/g, '$1 _').replace(/\d+/g, 'N').split(/\r?\n/)[0]!.slice(0, 120);
 }
 
+/** Maven executable for a configured path: an mvn/mvn.cmd file itself, or <home>/bin/mvn(.cmd). */
+export function mavenExecutable(home: string): string {
+  const name = process.platform === 'win32' ? 'mvn.cmd' : 'mvn';
+  try { if (statSync(home).isFile()) return home; } catch { /* not there yet: F0.1 reports it */ }
+  return path.join(home, 'bin', name);
+}
+
 export class Maven {
   constructor(private readonly exec: Exec, private readonly fs: NodeFileSystem, private readonly policy: LoadedPolicy, private readonly wrapper: boolean) {}
 
-  command(): string { return this.wrapper ? this.fs.abs(process.platform === 'win32' ? 'mvnw.cmd' : 'mvnw') : process.platform === 'win32' ? 'mvn.cmd' : 'mvn'; }
+  /** The policy's Maven (tools.maven.home) first, then the project wrapper, then mvn from PATH. */
+  command(): string {
+    const home = this.policy.policy.tools.maven?.home;
+    if (home && !isPlaceholder(home)) return mavenExecutable(home);
+    return this.wrapper ? this.fs.abs(process.platform === 'win32' ? 'mvnw.cmd' : 'mvnw') : process.platform === 'win32' ? 'mvn.cmd' : 'mvn';
+  }
 
   javaHome(jdk: number | undefined): string | undefined {
     if (jdk === undefined) {
       // No release requested: keep an inherited JAVA_HOME; otherwise use the lowest configured JDK that exists,
       // because mvn/mvn.cmd refuses to start without JAVA_HOME or java on PATH.
+      const single = this.policy.policy.java.home;
+      if (single && !isPlaceholder(single)) return single;
       if (process.env.JAVA_HOME) return undefined;
-      const homes = Object.entries(this.policy.policy.java.jdkHomes).sort((a, b) => Number(a[0]) - Number(b[0])).map(([, h]) => h);
+      const homes = Object.entries(this.policy.policy.java.jdkHomes ?? {}).sort((a, b) => Number(a[0]) - Number(b[0])).map(([, h]) => h);
       return homes.find((h) => existsSync(path.join(h, 'bin', process.platform === 'win32' ? 'java.exe' : 'java')));
     }
-    const home = this.policy.policy.java.jdkHomes[String(jdk)];
-    if (!home) throw new SbuError('INPUT_INVALID', `policy java.jdkHomes.${jdk} is not configured`);
+    const home = jdkHomeFor(this.policy.policy, jdk);
+    if (!home || isPlaceholder(home)) throw new SbuError('INPUT_INVALID', `no JDK configured for Java ${jdk} (policy java.home)`);
     return home;
   }
 

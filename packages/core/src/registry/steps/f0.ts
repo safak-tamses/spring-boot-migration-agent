@@ -3,7 +3,7 @@ import { ok, type StepDef } from '../types.js';
 import { currentJava, lifecycle, startupArgs } from './shared.js';
 
 export const F0_STEPS: StepDef[] = [
-  { id: 'F0.1', tool: 'env', plan: (ctx) => ok({ jdks: Object.keys(ctx.policy.policy.java.jdkHomes).sort(), javaReleases: neededJavaReleases(ctx) }) },
+  { id: 'F0.1', tool: 'env', plan: (ctx) => ok({ jdks: ctx.policy.policy.java.home ? ['home'] : Object.keys(ctx.policy.policy.java.jdkHomes ?? {}).sort(), javaReleases: neededJavaReleases(ctx) }) },
   { id: 'F0.2', tool: 'inputs', plan: () => ok() },
   { id: 'F0.3', tool: 'mvn:dep-tree', plan: (ctx) => ok({ jdk: currentJava(ctx), output: 'deps-before.json' }) },
   { id: 'F0.4', tool: 'scan:inventory', plan: () => ok() },

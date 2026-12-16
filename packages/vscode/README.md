@@ -1,11 +1,16 @@
 # Spring Upgrade Agent for VS Code
 
-Runs the deterministic Spring Boot upgrade engine (policy jumps F0–F8, 61 steps, 37 gates, human approvals) inside VS Code.
+Deterministic Spring Boot upgrades from a policy embedded in the extension and OpenRewrite — no Confluence, no
+Artifactory, no model.
 
-- **Dashboard** (Activity Bar → Spring Upgrade): source/target, jumps, next step, plan hash, approvals, model usage; Run / Next step / Pause; **Guided wizard** opens `sbu wizard` in an integrated terminal.
-- **Views:** work list (phases, steps, gates), developer actions, approvals (approve/reject inline — always your explicit decision, recorded with your identity), knowledge sources.
-- **@springup** chat participant: read-only (`/status`, `/todo`, `/actions`, `/whyBlocked`, `/explain`, `/guide`, `/cost`, `/versions`). It never runs phases or approves.
-- **Tokens:** `Spring Upgrade: Set Confluence token` / `Set Artifactory token` store them in VS Code SecretStorage; they are passed to the core in memory only.
-- **Models:** `sbu.modelSource = vscode` uses VS Code language models, still filtered by the policy `llm.allowedModels`, mode and budgets.
+- **First start:** asks for the Maven installation directory and a JDK 17+ directory, writes them into the embedded
+  policy at `.spring-upgrade/policy/policy.yaml` (git-ignored, never committed), then lists the standard versions above
+  the project's version (2.7.11, 3.1.5, 3.2.5, 3.3.2, 3.4.5, 3.5.8, 3.5.16, 4.1.1). Pick one and the upgrade runs.
+- **Dashboard** (Activity Bar → Spring Upgrade): source/target, jumps, next step, plan hash; Start / Next step / Pause;
+  *Target…*, *Maven / JDK paths…*, policy and report.
+- **Views:** work list (phases, steps, gates), developer actions (what you must fix by hand), and the decisions that
+  wait for you (only real choices; everything else is recorded by the policy).
+- **@springup** chat participant: read-only (`/status`, `/todo`, `/actions`, `/whyBlocked`, `/explain`, `/guide`, `/versions`).
 
-Requires a trusted workspace with a root `pom.xml`, Git, Maven and the JDKs named in the policy. Push, PR creation, CI and deployment stay with the developer.
+Requires a trusted workspace with a root `pom.xml`, Git, Maven and a JDK 17+. Push, PR creation, CI and deployment stay
+with the developer.

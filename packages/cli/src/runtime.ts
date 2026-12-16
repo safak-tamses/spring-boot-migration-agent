@@ -4,17 +4,15 @@ import type { OptSpec } from './args.js';
 import type { CliIo } from './io.js';
 import type { Prompter } from './prompt.js';
 
-/** Global options. Credentials are never accepted as arguments: use environment variables or the wizard's masked prompt. */
+/** Global options. Credentials are never accepted as arguments: use environment variables. */
 export const GLOBAL_OPTIONS: OptSpec[] = [
   { name: 'repo', type: 'string', alias: 'C', valueName: 'dir', description: 'project directory (default: current directory)' },
-  { name: 'policy', type: 'string', valueName: 'file', description: 'policy file (default: policy.yaml, .spring-upgrade/policy.yaml)' },
+  { name: 'policy', type: 'string', valueName: 'file', description: 'policy file (default: .spring-upgrade/policy/policy.yaml, policy.yaml)' },
   { name: 'runbook', type: 'string', valueName: 'file', description: 'runbook override (must match the registry)' },
   { name: 'knowledge', type: 'list', valueName: 'dir', description: 'knowledge directory (repeatable)' },
   { name: 'llm-settings', type: 'string', valueName: 'file', description: 'LLM settings JSON (provider/model names only, no secrets)' },
   { name: 'model-small', type: 'string', valueName: 'model', description: 'small model (must be allowed by policy)' },
   { name: 'model-default', type: 'string', valueName: 'model', description: 'default model (must be allowed by policy)' },
-  { name: 'confluence-url', type: 'string', valueName: 'url', description: 'session-only Confluence base URL override' },
-  { name: 'confluence-cql', type: 'string', valueName: 'cql', description: 'session-only Confluence CQL scope override' },
   { name: 'json', type: 'boolean', description: 'machine-readable output' },
   { name: 'yes', type: 'boolean', alias: 'y', description: 'confirm destructive prompts (never approvals)' },
   { name: 'by', type: 'string', valueName: 'name', description: 'decider identity for approvals (default: $SBU_DECIDER or $USER)' },
@@ -49,7 +47,6 @@ export function composeOptionsOf(io: CliIo, opts: Opts, signal?: AbortSignal): C
     cwd: io.cwd, repoRoot: s('repo'), env: io.env, policyPath: s('policy'), runbookPath: s('runbook'),
     knowledgeDirs: Array.isArray(opts.knowledge) && opts.knowledge.length ? (opts.knowledge as string[]) : undefined,
     llmSettingsPath: s('llm-settings'), modelSmall: s('model-small'), modelDefault: s('model-default'),
-    confluence: s('confluence-url') || s('confluence-cql') ? { baseUrl: s('confluence-url'), cql: s('confluence-cql') } : undefined,
     decider: s('by'), signal, logger: (m) => io.err(`warning: ${m}`),
   };
 }

@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "sbu: Spring Boot upgrade agent CLI with a guided terminal wizard",
+  "description": "sbu: Spring Boot upgrade agent CLI with a deterministic terminal wizard",
   "bin": {
     "sbu": "dist/src/bin/sbu.js"
   },
@@ -13,10 +13,6 @@
     ".": {
       "types": "./dist/src/main.d.ts",
       "default": "./dist/src/main.js"
-    },
-    "./example-policy": {
-      "types": "./dist/src/example-policy.d.ts",
-      "default": "./dist/src/example-policy.js"
     }
   },
   "engines": {

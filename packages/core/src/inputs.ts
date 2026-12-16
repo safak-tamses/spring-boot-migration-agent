@@ -2,12 +2,13 @@ import { SbuError } from './errors.js';
 import { PATHS } from './engine/paths.js';
 import type { Policy } from './policy/types.js';
 import type { NodeFileSystem } from './util/fs.js';
-import { minorOf } from './util/version.js';
+import { targetAllowed } from './policy/chain.js';
 
 export interface LocalStart { possible: boolean; profile?: string; module?: string; healthUrl?: string }
 /** `.spring-upgrade/user-inputs.json`: the only place user answers are stored. Never contains secrets. */
 export interface UserInputs {
   version: 1;
+  /** Exact standard version (3.5.16) or, for policies without standard versions, a minor (3.5). */
   targetBoot?: string;
   baseBranch?: string;
   changeRequest?: string;
@@ -26,9 +27,11 @@ export function validateUserInputs(policy: Policy, inputs: UserInputs): string[]
   const issues: string[] = [];
   for (const k of Object.keys(inputs)) if (!KEYS.has(k)) issues.push(`unknown field "${k}"`);
   if (inputs.targetBoot !== undefined) {
-    const t = minorOf(inputs.targetBoot);
-    if (!/^\d+\.\d+$/.test(t)) issues.push(`targetBoot "${inputs.targetBoot}" is not a minor version`);
-    else if (!policy.chain.allowedTargets.includes(t)) issues.push(`targetBoot ${t} is not in policy chain.allowedTargets (${policy.chain.allowedTargets.join(', ')})`);
+    if (!/^\d+\.\d+(\.\d+)?$/.test(inputs.targetBoot.trim())) issues.push(`targetBoot "${inputs.targetBoot}" must look like 3.5 or 3.5.16`);
+    else {
+      const why = targetAllowed(policy, inputs.targetBoot);
+      if (why) issues.push(`targetBoot ${why}`);
+    }
   }
   if (inputs.baseBranch !== undefined && !/^[\w./-]+$/.test(inputs.baseBranch)) issues.push(`baseBranch "${inputs.baseBranch}" is not a valid branch name`);
   if (inputs.changeRequest !== undefined && policy.changeRequest?.pattern && !new RegExp(policy.changeRequest.pattern).test(inputs.changeRequest)) issues.push(`changeRequest "${inputs.changeRequest}" does not match policy pattern ${policy.changeRequest.pattern}`);

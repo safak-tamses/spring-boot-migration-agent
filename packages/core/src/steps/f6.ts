@@ -3,7 +3,7 @@ import { logSignatures } from '../node/app.js';
 import type { StepContext, StepExecutor } from './context.js';
 import { awaitApproval, awaitApprovals, failed, lifecycleOutcome, notApplicable, passed, repo, runLifecycle, savePom } from './common.js';
 import { modelFix } from './llm-fix.js';
-import { smokeSelection } from '../knowledge/drafts.js';
+import { smokeSelection } from '../knowledge/smoke.js';
 
 /** First lines that say why Maven failed (outside test results), for the step summary and evidence. */
 function buildErrorLines(log: string): string[] {

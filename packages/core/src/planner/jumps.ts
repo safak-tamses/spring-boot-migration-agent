@@ -1,14 +1,20 @@
-import { javaFor, stopsBetween } from '../policy/chain.js';
+import { javaFor, stopsBetween, targetAllowed, targetPin } from '../policy/chain.js';
 import { compareVersions, jumpKey, minorOf } from '../util/version.js';
 import type { JumpFacts, PlanContext } from './types.js';
 
-/** Derive J1..Jn from policy stops; never skips an intermediate stop. Problems are returned, not guessed around. */
-export function deriveJumps(ctx: PlanContext, current: string, targetMinor: string): { jumps: JumpFacts[]; problems: string[] } {
+/**
+ * Derive J1..Jn from policy stops; never skips an intermediate stop. `target` is an exact standard version
+ * (3.5.16) or a minor (3.5, resolved to its pin). Intermediate stops use their policy pin, the last jump the target.
+ * Problems are returned, not guessed around.
+ */
+export function deriveJumps(ctx: PlanContext, current: string, target: string): { jumps: JumpFacts[]; problems: string[] } {
   const p = ctx.policy.policy;
   const problems: string[] = [];
-  if (!p.chain.allowedTargets.includes(targetMinor)) problems.push(`target ${targetMinor} is not in chain.allowedTargets`);
+  const notAllowed = targetAllowed(p, target);
+  if (notAllowed) problems.push(`target ${notAllowed}`);
+  const finalPin = targetPin(p, target);
   let stops: string[];
-  try { stops = stopsBetween(p, current, targetMinor); } catch (e) { return { jumps: [], problems: [...problems, (e as Error).message] }; }
+  try { stops = stopsBetween(p, current, finalPin ?? target); } catch (e) { return { jumps: [], problems: [...problems, (e as Error).message] }; }
   const jumps: JumpFacts[] = [];
   let from = minorOf(current);
   let fromVersion = current;
@@ -16,9 +22,13 @@ export function deriveJumps(ctx: PlanContext, current: string, targetMinor: stri
   if (!ctx.inputs?.java.current) problems.push('current Java release unresolved (IN-06)');
   stops.forEach((to, i) => {
     const key = jumpKey(from, to);
-    const toPin = p.boot.pins[to] ?? '';
+    const final = i === stops.length - 1;
+    const toPin = (final ? finalPin : p.boot.pins[to]) ?? '';
+    // Source preparation (F1.1) only moves up to the source minor's pin, never down and never past the target.
+    const minorPin = p.boot.pins[from];
+    const sourcePin = from !== to && minorPin && compareVersions(minorPin, fromVersion) > 0 ? minorPin : fromVersion;
     const recipe = p.tools.rewrite.recipes[key];
-    if (!toPin) problems.push(`boot.pins.${to} missing`);
+    if (!toPin) problems.push(final ? `target ${target} has no exact version (boot.pins.${to} missing)` : `boot.pins.${to} missing`);
     if (!recipe) problems.push(`tools.rewrite.recipes.${key} missing`);
     const required = javaFor(p, to);
     if (required === undefined) problems.push(`java.required has no entry covering ${to}`);
@@ -33,7 +43,7 @@ export function deriveJumps(ctx: PlanContext, current: string, targetMinor: stri
       }
     }
     jumps.push({
-      id: `J${i + 1}`, index: i + 1, key, final: i === stops.length - 1, from, to, fromVersion, sourcePin: p.boot.pins[from], toPin,
+      id: `J${i + 1}`, index: i + 1, key, final, from, to, fromVersion, sourcePin, toPin,
       recipe: recipe?.recipe ?? '', recipeArtifacts: recipe?.artifacts ?? [], cloud,
       java: { before: javaBefore, after, rewriteJdk: after, recipe: p.java.migration?.enabled ? p.java.migration.recipes?.[String(after)] : undefined },
       banned: p.dependencies?.banned ?? [], swaps: p.dependencies?.swaps?.[key] ?? [],

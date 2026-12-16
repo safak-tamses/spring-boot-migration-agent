@@ -1,7 +1,7 @@
 {
   "name": "spring-upgrade-agent",
   "displayName": "Spring Upgrade Agent",
-  "description": "Deterministic, evidence-backed Spring Boot upgrades (policy jumps, gates, human approvals) with a guided terminal wizard.",
+  "description": "Deterministic Spring Boot upgrades from an embedded policy and OpenRewrite: pick a standard version, the agent does the rest.",
   "version": "1.0.0",
   "publisher": "spring-upgrade",
   "private": true,
@@ -50,26 +50,22 @@
         },
         {
           "id": "springUpgrade.approvals",
-          "name": "Approvals"
-        },
-        {
-          "id": "springUpgrade.skills",
-          "name": "Knowledge"
+          "name": "Waiting for you"
         }
       ]
     },
     "commands": [
       {
-        "command": "sbu.wizard",
-        "title": "Open guided wizard (terminal)",
+        "command": "sbu.start",
+        "title": "Start upgrade…",
         "category": "Spring Upgrade",
-        "icon": "$(terminal)"
+        "icon": "$(play)"
       },
       {
         "command": "sbu.run",
         "title": "Run / resume",
         "category": "Spring Upgrade",
-        "icon": "$(play)"
+        "icon": "$(debug-continue)"
       },
       {
         "command": "sbu.runNext",
@@ -91,22 +87,22 @@
       },
       {
         "command": "sbu.selectTarget",
-        "title": "Select target version",
+        "title": "Select target version…",
+        "category": "Spring Upgrade"
+      },
+      {
+        "command": "sbu.configurePaths",
+        "title": "Set Maven and JDK paths…",
         "category": "Spring Upgrade"
       },
       {
         "command": "sbu.setInputs",
-        "title": "Set inputs (base branch, CR, local startup)",
+        "title": "Local application start (optional)…",
         "category": "Spring Upgrade"
       },
       {
         "command": "sbu.openPolicy",
         "title": "Open policy",
-        "category": "Spring Upgrade"
-      },
-      {
-        "command": "sbu.createPolicy",
-        "title": "Create example policy",
         "category": "Spring Upgrade"
       },
       {
@@ -121,93 +117,53 @@
       },
       {
         "command": "sbu.approve",
-        "title": "Approve\u2026",
+        "title": "Approve…",
         "category": "Spring Upgrade",
         "icon": "$(check)"
       },
       {
         "command": "sbu.reject",
-        "title": "Reject\u2026",
+        "title": "Reject…",
         "category": "Spring Upgrade",
         "icon": "$(close)"
       },
       {
         "command": "sbu.showApproval",
-        "title": "Show approval details",
+        "title": "Show decision details",
         "category": "Spring Upgrade"
       },
       {
         "command": "sbu.restartPhase",
-        "title": "Restart failed phase\u2026",
+        "title": "Restart failed phase…",
         "category": "Spring Upgrade"
       },
       {
         "command": "sbu.recover",
-        "title": "Recover interrupted step\u2026",
-        "category": "Spring Upgrade"
-      },
-      {
-        "command": "sbu.knowledgeSync",
-        "title": "Knowledge: sync Confluence",
-        "category": "Spring Upgrade"
-      },
-      {
-        "command": "sbu.knowledgePropose",
-        "title": "Knowledge: propose for approval",
-        "category": "Spring Upgrade"
-      },
-      {
-        "command": "sbu.knowledgeLock",
-        "title": "Knowledge: lock approved items",
-        "category": "Spring Upgrade"
-      },
-      {
-        "command": "sbu.setConfluenceToken",
-        "title": "Set Confluence token",
-        "category": "Spring Upgrade"
-      },
-      {
-        "command": "sbu.setArtifactoryToken",
-        "title": "Set Artifactory token",
-        "category": "Spring Upgrade"
-      },
-      {
-        "command": "sbu.clearTokens",
-        "title": "Clear stored tokens",
-        "category": "Spring Upgrade"
-      },
-      {
-        "command": "sbu.selectModel",
-        "title": "Select model tier",
+        "title": "Recover interrupted step…",
         "category": "Spring Upgrade"
       }
     ],
     "menus": {
       "view/title": [
         {
-          "command": "sbu.wizard",
+          "command": "sbu.start",
           "when": "view == springUpgrade.dashboard",
           "group": "navigation@0"
         },
         {
-          "command": "sbu.run",
+          "command": "sbu.runNext",
           "when": "view == springUpgrade.dashboard",
           "group": "navigation@1"
         },
         {
-          "command": "sbu.runNext",
+          "command": "sbu.cancel",
           "when": "view == springUpgrade.dashboard",
           "group": "navigation@2"
         },
         {
-          "command": "sbu.cancel",
-          "when": "view == springUpgrade.dashboard",
-          "group": "navigation@3"
-        },
-        {
           "command": "sbu.refresh",
           "when": "view == springUpgrade.dashboard",
-          "group": "navigation@4"
+          "group": "navigation@3"
         }
       ],
       "view/item/context": [
@@ -229,7 +185,7 @@
         "sbu.policyPath": {
           "type": "string",
           "default": "",
-          "description": "Policy file (relative to the workspace). Empty: policy.yaml, .spring-upgrade/policy.yaml or the managed .spring-upgrade/policy/policy.yaml."
+          "description": "Policy file (relative to the workspace). Empty: the embedded policy generated at .spring-upgrade/policy/policy.yaml (git-ignored), created on first start from your Maven and JDK paths."
         },
         "sbu.knowledgeDirs": {
           "type": "array",
@@ -237,7 +193,7 @@
             "type": "string"
           },
           "default": [],
-          "description": "Knowledge directories (default: knowledge, .spring-upgrade/knowledge, Confluence cache)."
+          "description": "Optional knowledge directories (default: knowledge, .spring-upgrade/knowledge). The embedded policy already provides the knowledge the runbook needs."
         },
         "sbu.modelSource": {
           "type": "string",
@@ -246,7 +202,7 @@
             "vscode"
           ],
           "default": "policy",
-          "description": "policy: provider from policy + environment keys. vscode: VS Code language models (still filtered by policy allowedModels)."
+          "description": "Only used when a custom policy turns models on (the embedded policy is fully deterministic: llm.mode off). policy: provider from policy + environment keys. vscode: VS Code language models."
         },
         "sbu.modelSmall": {
           "type": "string",
@@ -262,11 +218,6 @@
           "type": "string",
           "default": "",
           "description": "Identity recorded for approvals (default: OS user)."
-        },
-        "sbu.nodePath": {
-          "type": "string",
-          "default": "",
-          "description": "Node.js (>= 20.12) used to run the guided wizard in the terminal. Empty: node from PATH (on macOS/Linux VS Code's own runtime is the fallback)."
         }
       }
     },
@@ -308,7 +259,7 @@
           },
           {
             "name": "versions",
-            "description": "Policy pins vs catalog"
+            "description": "Jumps and versions of the plan"
           }
         ]
       }
@@ -319,8 +270,7 @@
     "package": "vsce package --no-dependencies --allow-missing-repository"
   },
   "dependencies": {
-    "@spring-upgrade/core": "1.0.0",
-    "@spring-upgrade/cli": "1.0.0"
+    "@spring-upgrade/core": "1.0.0"
   },
   "devDependencies": {
     "@types/vscode": "^1.95.0",

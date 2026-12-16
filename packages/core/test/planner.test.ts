@@ -15,7 +15,9 @@ test('stopsBetween never skips an intermediate stop and rejects downgrades/same 
   const p = policy().policy;
   assert.deepEqual(stopsBetween(p, '3.3.2', '3.5'), ['3.4', '3.5']);
   assert.throws(() => stopsBetween(p, '3.5.1', '3.4'), /downgrade/);
-  assert.throws(() => stopsBetween(p, '3.4.1', '3.4'), /equals/);
+  assert.throws(() => stopsBetween(p, '3.4.1', '3.4'), /not above/);
+  assert.throws(() => stopsBetween(p, '3.4.13', '3.4.5'), /not above/);
+  assert.deepEqual(stopsBetween(p, '3.4.1', '3.4.13'), ['3.4'], 'a higher patch in the same minor is one jump');
   assert.throws(() => stopsBetween(p, '3.3.1', '3.6'), /not a policy chain stop/);
 });
 
@@ -64,7 +66,6 @@ test('targetOptions: intermediate stops are not selectable, missing recipes bloc
   assert.equal(by['3.5']!.selectable, true);
   assert.equal(by['3.5']!.recommended, true);
   assert.deepEqual(by['3.5']!.jumps.map((j) => j.key), ['3.3->3.4', '3.4->3.5']);
-  assert.equal(by['3.5']!.availability, 'unknown');
   const old = await targetOptions(policy().policy, '2.7.18');
   const t34 = old.find((o) => o.minor === '3.4')!;
   assert.equal(t34.selectable, false);

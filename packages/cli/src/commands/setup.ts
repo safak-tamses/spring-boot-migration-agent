@@ -1,42 +1,26 @@
 import { existsSync } from 'node:fs';
 import * as path from 'node:path';
 import {
-  collectRepoFiles, describeTarget, detectCurrentBoot, PATHS, POLICY_CANDIDATES, readUserInputs, SbuError, selectTarget, targetOptions, writeUserInputs,
-  CLOUD_BOM, ga, type Composed, type CurrentBoot, type RepoFiles, type TargetOption, type UserInputsPatch, type VersionCatalog,
+  collectRepoFiles, describeTarget, detectCurrentBoot, PATHS, readUserInputs, SbuError, selectTarget, targetOptions, writeUserInputs,
+  CLOUD_BOM, ga, type Composed, type CurrentBoot, type RepoFiles, type TargetOption, type UserInputsPatch,
 } from '@spring-upgrade/core';
-import { openCatalog } from '@spring-upgrade/core/node';
+import { managedPolicyPath, managedPolicyPaths, writeManagedPolicy } from '@spring-upgrade/core/node';
 import { table } from '../io.js';
 import type { CliContext } from '../runtime.js';
-import { EXAMPLE_KNOWLEDGE, EXAMPLE_POLICY } from '../example-policy.js';
 
+/** `sbu init --maven <dir> --java <dir>`: write the embedded policy with these paths (git-ignored, never committed). */
 export async function cmdInit(ctx: CliContext): Promise<number> {
   const root = path.resolve(ctx.io.cwd, (ctx.opts.repo as string) ?? '.');
-  const existing = POLICY_CANDIDATES.map((c) => path.join(root, c)).find((p) => existsSync(p));
-  const { promises: fsp } = await import('node:fs');
-  if (existing) ctx.print(`policy already exists: ${path.relative(root, existing) || existing} (unchanged)`);
-  else {
-    await fsp.writeFile(path.join(root, 'policy.yaml'), EXAMPLE_POLICY);
-    ctx.print('wrote policy.yaml (example). Its <...> placeholders are NOT approved pins: fill them with approved values before planning.');
-  }
-  const kdir = path.join(root, 'knowledge');
-  if (!existsSync(path.join(kdir, 'upgrade-knowledge.md'))) {
-    await fsp.mkdir(kdir, { recursive: true });
-    await fsp.writeFile(path.join(kdir, 'upgrade-knowledge.md'), EXAMPLE_KNOWLEDGE);
-    ctx.print('wrote knowledge/upgrade-knowledge.md (example sources; propose/approve/lock before use)');
-  }
+  const file = managedPolicyPath(root);
+  const known = managedPolicyPaths(root);
+  const mavenHome = (ctx.opts.maven as string | undefined) ?? known?.mavenHome;
+  const javaHome = (ctx.opts.java as string | undefined) ?? known?.javaHome;
+  if (known && !ctx.opts.maven && !ctx.opts.java && known.mavenHome && known.javaHome) { ctx.print(`policy already exists: ${path.relative(root, file)} (Maven ${known.mavenHome}, JDK ${known.javaHome})`); return 0; }
+  if (!mavenHome || !javaHome) throw new SbuError('USAGE', 'usage: sbu init --maven <Maven installation directory> --java <JDK 17+ directory>');
+  const existed = existsSync(file);
+  writeManagedPolicy(root, { mavenHome, javaHome });
+  ctx.print(`${existed ? 'updated' : 'created'} ${path.relative(root, file)} (embedded policy; Maven ${mavenHome}, JDK ${javaHome}); it is git-ignored and never committed`);
   return 0;
-}
-
-/** Spring Boot BOM catalogue; refresh failures fall back to cache with a warning. Saving is the caller's decision. */
-export async function bootCatalog(c: Composed, opts: { refresh?: boolean; save?: boolean; signal?: AbortSignal } = {}): Promise<{ catalog: VersionCatalog; warning?: string }> {
-  const catalog = await openCatalog(c);
-  let warning: string | undefined;
-  if (catalog.configured) {
-    try { await catalog.get('org.springframework.boot:spring-boot-dependencies', { refresh: opts.refresh, signal: opts.signal }); }
-    catch (e) { warning = `Artifactory catalog unavailable (${(e as Error).message}); using cached data`; }
-    if (opts.save) await catalog.save();
-  }
-  return { catalog, warning };
 }
 
 export async function inspectProject(c: Composed): Promise<{ repo: RepoFiles; current: CurrentBoot; usesCloud: boolean }> {
@@ -46,33 +30,32 @@ export async function inspectProject(c: Composed): Promise<{ repo: RepoFiles; cu
   return { repo, current, usesCloud };
 }
 
-export async function loadTargets(c: Composed, opts: { refresh?: boolean; save?: boolean; signal?: AbortSignal; declaredCurrent?: string; currentOverride?: string } = {}): Promise<{ current: CurrentBoot; options: TargetOption[]; usesCloud: boolean; warnings: string[]; catalog: VersionCatalog }> {
+export async function loadTargets(c: Composed, opts: { declaredCurrent?: string; currentOverride?: string } = {}): Promise<{ current: CurrentBoot; options: TargetOption[]; usesCloud: boolean; warnings: string[] }> {
   const { current, usesCloud } = await inspectProject(c);
   const ui = await readUserInputs(c.fs);
-  const { catalog, warning } = await bootCatalog(c, opts);
   const version = opts.currentOverride ?? current.version ?? opts.declaredCurrent ?? ui.declaredCurrentBoot;
-  const options = await targetOptions(c.policy.policy, version, catalog, { usesCloud, signal: opts.signal });
-  return { current, options, usesCloud, catalog, warnings: [warning, current.reason && !current.version && !opts.currentOverride ? `current Boot: ${current.reason}` : undefined].filter(Boolean) as string[] };
+  const options = targetOptions(c.policy.policy, version, { usesCloud });
+  return { current, options, usesCloud, warnings: [current.reason && !current.version && !opts.currentOverride ? `current Boot: ${current.reason}` : undefined].filter(Boolean) as string[] };
 }
 
 export async function cmdTargets(ctx: CliContext): Promise<number> {
   const c = await ctx.core();
-  const t = await loadTargets(c, { refresh: !!ctx.opts.refresh, save: true, signal: ctx.signal });
+  const t = await loadTargets(c);
   if (ctx.json) { ctx.print(JSON.stringify({ current: t.current, options: t.options, warnings: t.warnings }, null, 2)); return 0; }
   ctx.print(`current Boot: ${t.current.version ?? 'unresolved'} (${t.current.source})`);
   for (const w of t.warnings) ctx.io.err(`warning: ${w}`);
-  ctx.print(table(t.options.map((o) => [o.minor + (o.recommended ? ' *' : ''), o.pin, o.jumps.map((j) => j.to).join('→'), o.java, o.cloudTrain, o.availability, o.selectable ? 'yes' : `no: ${o.reason}`]), ['target', 'pin', 'path', 'java', 'cloud', 'artifact', 'selectable']));
-  ctx.print('artifact availability is informational; it never changes a policy pin.');
+  ctx.print(table(t.options.map((o) => [o.target, o.jumps.map((j) => `${j.to}${j.pin && j.pin !== o.pin ? ` (${j.pin})` : ''}`).join(' → '), o.java, o.cloudTrain, o.selectable ? 'yes' : `no: ${o.reason}`]), ['target', 'path', 'java', 'cloud', 'selectable']));
+  if (!t.options.length) ctx.print('no standard version above the current version');
   return 0;
 }
 
 export async function cmdTarget(ctx: CliContext): Promise<number> {
-  const minor = ctx.args[0];
-  if (!minor) throw new SbuError('USAGE', 'usage: sbu target <minor>');
+  const target = ctx.args[0];
+  if (!target) throw new SbuError('USAGE', 'usage: sbu target <version>');
   const c = await ctx.core();
-  const t = await loadTargets(c, { signal: ctx.signal });
-  const inputs = await selectTarget(c.fs, c.policy.policy, t.options, minor);
-  const o = t.options.find((x) => x.minor === inputs.targetBoot)!;
+  const t = await loadTargets(c);
+  const inputs = await selectTarget(c.fs, c.policy.policy, t.options, target);
+  const o = t.options.find((x) => x.target === inputs.targetBoot)!;
   ctx.print(`target set: ${describeTarget(o)}`);
   if (c.fs.exists(PATHS.planLock)) ctx.io.err('warning: a plan lock exists; the baseline (F0) must be re-planned for a different target (sbu restart J0/F0 only before the work branch exists).');
   return 0;

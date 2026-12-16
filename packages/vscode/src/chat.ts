@@ -25,7 +25,7 @@ export function registerChat(c: Controller): vscode.Disposable {
       stream.markdown(`${m.calls} model call(s), ${m.inputTokens} input / ${m.outputTokens} output tokens. ${m.cost !== undefined ? `Estimated cost $${m.cost.toFixed(4)}.` : 'Cost unavailable without complete pricing.'}`);
       void summarizeCost;
     } else if (cmd === 'versions') {
-      stream.markdown(r.jumps.map((j) => `- ${j.id} ${j.key}: Boot ${j.toPin}, Java ${j.java}${j.cloud ? `, Cloud ${j.cloud}` : ''}`).join('\n') || 'No plan yet. Use `sbu targets` / the dashboard to choose a policy target.');
+      stream.markdown(r.jumps.map((j) => `- ${j.id} ${j.key}: Boot ${j.toPin}, Java ${j.java}${j.cloud ? `, Cloud ${j.cloud}` : ''}`).join('\n') || 'No plan yet. Use **Start upgrade** on the dashboard to choose a target version.');
     }
     if (token.isCancellationRequested) return;
     stream.button({ command: 'springUpgrade.dashboard.focus', title: 'Open dashboard' });

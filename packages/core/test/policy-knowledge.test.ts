@@ -14,7 +14,8 @@ import { POLICY_YAML, policy, tmp } from './helpers.js';
 test('policy validation rejects inexact pins, unknown targets and http URLs', () => {
   assert.throws(() => parsePolicy(POLICY_YAML.replace('"3.5": "3.5.16"', '"3.5": "3.5.+"'), 'p'), /exact 3\.5\.x/);
   assert.throws(() => parsePolicy(POLICY_YAML.replace('allowedTargets: ["3.4", "3.5"]', 'allowedTargets: ["3.6"]'), 'p'), /not a chain stop/);
-  assert.throws(() => parsePolicy(POLICY_YAML + 'artifactory: { baseUrl: "http://repo.example.com", repository: "r" }\n', 'p'), /https/);
+  assert.throws(() => parsePolicy(POLICY_YAML + 'artifactory: { baseUrl: "https://repo.example.com", repository: "r" }\n', 'p'), /never connects to Artifactory/);
+  assert.throws(() => parsePolicy(POLICY_YAML + 'confluence: { baseUrl: "https://wiki.example.com" }\n', 'p'), /never connects to Confluence/);
   const ok = policy();
   assert.deepEqual(ok.placeholders, ['tools.rewrite.recipes.2.7->3.0.artifacts[0]']);
 });

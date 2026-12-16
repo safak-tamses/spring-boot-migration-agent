@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, writeFileSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
-import { CancelledError, NodeProcessRunner, type HttpClient, type ProcessRunner } from '@spring-upgrade/core';
+import { CancelledError, NodeProcessRunner, type ProcessRunner } from '@spring-upgrade/core';
 import { composeServices, type ComposeOptions } from '@spring-upgrade/core/node';
 import type { CliIo } from '../src/io.js';
 import type { Choice, Prompter } from '../src/prompt.js';
@@ -159,11 +159,3 @@ export function composeWith(runner: FakeRunner, extra: Partial<ComposeOptions> =
   return (o: ComposeOptions) => composeServices({ ...o, processRunner: runner, appRunner: { start: async () => ({ healthy: true, startupMs: 1, log: '' }) }, ...extra });
 }
 
-export function fakeHttp(seen: { url: string; headers: Record<string, string> }[], pages = [{ id: '1', title: 'Upgrade guide' }]): HttpClient {
-  return async (url, init) => {
-    seen.push({ url, headers: init.headers ?? {} });
-    if (url.includes('/rest/api/content/search')) return { status: 200, text: JSON.stringify({ results: pages.map((p) => ({ ...p, version: { number: 1 }, body: { storage: { value: '<p>guide</p>' } } })), size: pages.length }) };
-    if (url.endsWith('maven-metadata.xml')) return { status: 200, text: '<metadata><versioning><release>3.5.16</release><versions><version>3.4.13</version><version>3.5.16</version></versions></versioning></metadata>' };
-    return { status: 404, text: '' };
-  };
-}

@@ -38,3 +38,10 @@ export function phaseSequence(jumpIds: string[]): string[] {
 export function evidenceDir(key: string, stepId?: string): string {
   return stepId ? `${PATHS.evidence}/${key}/${stepId}` : `${PATHS.evidence}/${key}`;
 }
+
+/** The generated policy (machine paths) lives here and is git-ignored: it is never committed. */
+export const MANAGED_POLICY = `${RUNTIME_DIR}/policy/policy.yaml`;
+/** Ignore rule for the managed policy inside ${RUNTIME_DIR}/.gitignore. */
+export const POLICY_IGNORE = 'policy/';
+/** ${RUNTIME_DIR}/.gitignore: runtime files that stay local, and the generated policy. */
+export const RUNTIME_GITIGNORE = ['logs/', 'cache/', 'archive/', 'state.json', '*.tmp', POLICY_IGNORE, ''].join('\n');

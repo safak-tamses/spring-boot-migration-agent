@@ -2,7 +2,6 @@ import { EXIT_CODES, SbuError, summarizeCost, type Composed, type EngineEvent, t
 import { openEngine } from '@spring-upgrade/core/node';
 import { table } from '../io.js';
 import { currentReport, type CliContext } from '../runtime.js';
-import { prepareKnowledge } from './knowledge.js';
 
 const ICON: Record<string, string> = { Passed: '✓', Pass: '✓', NotApplicable: '–', Blocked: '⛔', Failed: '✗', Fail: '✗', Cancelled: '⏹', Fixing: '🛠' };
 
@@ -38,8 +37,7 @@ export function printBlockers(ctx: CliContext, r: RunResult): void {
 }
 
 /** Shared engine run: event rendering, blockers, report refresh. Used by `run` and the wizard. */
-export async function executeRun(ctx: CliContext, c: Composed, until: RunUntil, opts: { sync?: boolean } = {}): Promise<RunResult> {
-  if (opts.sync !== false && c.confluence) await prepareKnowledge(ctx, c, 'auto');
+export async function executeRun(ctx: CliContext, c: Composed, until: RunUntil): Promise<RunResult> {
   const engine = await openEngine(c);
   const r = await engine.run(until, { signal: ctx.signal, onEvent: (e) => { if (!ctx.json) { const l = renderEvent(e); if (l) ctx.print(l); } } });
   await engine.refreshReport();
@@ -48,7 +46,7 @@ export async function executeRun(ctx: CliContext, c: Composed, until: RunUntil, 
 
 export async function cmdRun(ctx: CliContext): Promise<number> {
   const c = await ctx.core();
-  const r = await executeRun(ctx, c, parseUntil(ctx.opts), { sync: ctx.opts.sync !== false });
+  const r = await executeRun(ctx, c, parseUntil(ctx.opts));
   if (ctx.json) ctx.print(JSON.stringify(r, null, 2));
   else { ctx.print(`\n${r.outcome.toUpperCase()}: ${r.message}`); printBlockers(ctx, r); }
   return EXIT_CODES[r.outcome];

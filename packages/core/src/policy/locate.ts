@@ -4,9 +4,10 @@ import { SbuError } from '../errors.js';
 import { parsePolicy } from './load.js';
 import type { LoadedPolicy } from './types.js';
 
-export const POLICY_CANDIDATES = ['policy.yaml', '.spring-upgrade/policy.yaml', '.spring-upgrade/policy/policy.yaml'];
+/** The generated (embedded) policy first, then hand-written ones. */
+export const POLICY_CANDIDATES = ['.spring-upgrade/policy/policy.yaml', 'policy.yaml', '.spring-upgrade/policy.yaml'];
 
-/** Explicit --policy first, then root policy.yaml, then .spring-upgrade/policy.yaml (and the VS Code managed path). */
+/** Explicit --policy first, then the generated .spring-upgrade/policy/policy.yaml, then policy.yaml files. */
 export function locatePolicy(repoRoot: string, explicit?: string): string {
   if (explicit) {
     const p = path.resolve(repoRoot, explicit);
@@ -17,7 +18,7 @@ export function locatePolicy(repoRoot: string, explicit?: string): string {
     const p = path.join(repoRoot, c);
     if (existsSync(p)) return p;
   }
-  throw new SbuError('POLICY_MISSING', `no policy found in ${repoRoot} (looked for ${POLICY_CANDIDATES.join(', ')}); run "sbu init" and complete the placeholders with approved values`);
+  throw new SbuError('POLICY_MISSING', `no policy found in ${repoRoot} (looked for ${POLICY_CANDIDATES.join(', ')}); create it with "sbu init --maven <maven home> --java <JDK home>" (or open the project in VS Code with the Spring Upgrade extension)`);
 }
 
 export function loadPolicyFile(file: string): LoadedPolicy {

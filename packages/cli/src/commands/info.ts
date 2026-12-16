@@ -1,11 +1,10 @@
 import {
-  BOOT_BOM, checkRegistry, CLOUD_BOM, formatReport, SbuError, summarizeCost, writeReport, ALL_EXECUTORS, GATE_EVALUATORS, PATHS,
+  checkRegistry, formatReport, minorOf, SbuError, summarizeCost, writeReport, ALL_EXECUTORS, GATE_EVALUATORS, PATHS,
   type Approval, type Composed, type LlmRecord, type ReportFormat, type UpgradeReport,
 } from '@spring-upgrade/core';
 import { describeModels } from '@spring-upgrade/core/node';
 import { table } from '../io.js';
 import { currentReport, matchId, type CliContext } from '../runtime.js';
-import { bootCatalog } from './setup.js';
 
 export async function cmdTodo(ctx: CliContext): Promise<number> {
   const c = await ctx.core();
@@ -103,20 +102,16 @@ export async function cmdReport(ctx: CliContext): Promise<number> {
 
 export async function cmdVersions(ctx: CliContext): Promise<number> {
   const c = await ctx.core();
-  const { catalog, warning } = await bootCatalog(c, { refresh: !!ctx.opts.refresh, save: true, signal: ctx.signal });
-  if (warning) ctx.io.err(`warning: ${warning}`);
   const rows: (string | undefined)[][] = [];
-  for (const [minor, pin] of Object.entries(c.policy.policy.boot.pins)) {
-    const avail = catalog.configured ? await catalog.availability(BOOT_BOM, pin) : 'unknown';
-    const latest = catalog.patchesOf(BOOT_BOM, minor).pop();
-    rows.push(['boot', minor, pin, avail, latest]);
-  }
-  for (const [minor, t] of Object.entries(c.policy.policy.cloud?.trains ?? {})) rows.push(['cloud', minor, t.version, catalog.configured ? await catalog.availability(CLOUD_BOM, t.version) : 'unknown', catalog.cached(CLOUD_BOM)?.latest]);
+  for (const v of c.policy.policy.boot.standardVersions ?? []) rows.push(['boot target', minorOf(v), v]);
+  for (const [minor, pin] of Object.entries(c.policy.policy.boot.pins)) rows.push(['boot stop', minor, pin]);
+  for (const [minor, t] of Object.entries(c.policy.policy.cloud?.trains ?? {})) rows.push(['cloud', minor, t.version]);
+  rows.push(['openrewrite', '', `rewrite-maven-plugin ${c.policy.policy.tools.rewrite.plugin}`]);
   const ent = c.knowledge.get<{ parent?: { ga: string; pins?: Record<string, string> } }>('ENT_LIB_PINS');
-  for (const [minor, v] of Object.entries(ent?.parent?.pins ?? {})) rows.push(['corporate', minor, v, 'knowledge lock', undefined]);
+  for (const [minor, v] of Object.entries(ent?.parent?.pins ?? {})) rows.push(['corporate', minor, v]);
   if (ctx.json) { ctx.print(JSON.stringify(rows)); return 0; }
-  ctx.print(table(rows, ['kind', 'minor', 'policy pin', 'availability', 'latest in catalog']));
-  ctx.print('catalog versions are informational only: the policy pin decides the upgrade version.');
+  ctx.print(table(rows, ['kind', 'minor', 'policy version']));
+  ctx.print('every version comes from the policy; nothing is looked up online.');
   return 0;
 }
 

@@ -1,3 +1,6 @@
+import type { ApprovalKind } from '../approvals.js';
+import type { SlotId } from '../knowledge/slots.js';
+
 export type LlmMode = 'off' | 'suggest' | 'bounded';
 
 export interface CoordinateSwap {
@@ -15,17 +18,25 @@ export interface CoordinateSwap {
 export interface Policy {
   version: 1;
   chain: { stops: string[]; allowedTargets: string[] };
-  boot: { pins: Record<string, string> };
+  /**
+   * pins: exact version per chain stop (used for intermediate stops and source preparation).
+   * standardVersions: the exact versions a project may be upgraded to; when set, only these are offered as targets.
+   */
+  boot: { pins: Record<string, string>; standardVersions?: string[] };
   enterprise?: { parents?: string[]; groups?: string[]; allowSnapshots?: boolean };
   cloud?: { trains?: Record<string, { train: string; version: string; minimum?: string }> };
   java: {
     required: Record<string, number>;
-    jdkHomes: Record<string, string>;
+    /** JDK per Java release; java.home is used for every release without an entry. */
+    jdkHomes?: Record<string, string>;
+    /** One JDK for every release (its major version must be at least the highest release the plan needs). */
+    home?: string;
     migration?: { enabled: boolean; recipes?: Record<string, string>; artifacts?: string[] };
     minimumVersions?: Record<string, Record<string, string>>;
   };
   tools: {
-    maven?: { minVersion?: string };
+    /** home: Maven installation directory (or the mvn executable); used instead of the wrapper and PATH. */
+    maven?: { minVersion?: string; home?: string };
     rewrite: { plugin: string; recipes: Record<string, { recipe: string; artifacts: string[] }> };
   };
   dependencies?: {
@@ -44,8 +55,13 @@ export interface Policy {
   };
   deployment?: { environments?: string[]; ceiling?: string };
   changeRequest?: { required?: boolean; pattern?: string };
-  confluence?: { baseUrl?: string; cql?: string; runbookPageId?: string; promptsPageId?: string };
-  artifactory?: { baseUrl?: string; repository?: string };
+  /**
+   * auto: approvals the engine would otherwise wait for are recorded as approved by the policy, except the kinds
+   * listed in `human` (a real choice the developer has to make).
+   */
+  approvals?: { auto?: boolean; human?: ApprovalKind[] };
+  /** Knowledge slot contents approved by the policy itself (no external source, no separate lock needed). */
+  knowledge?: Partial<Record<SlotId, unknown>>;
   llm?: {
     mode?: LlmMode;
     /** copilot: VS Code language models (GitHub Copilot) through the extension; local: OpenAI-compatible endpoint (Ollama, LM Studio, gateway). */
@@ -72,7 +88,7 @@ export interface LoadedPolicy {
   path: string;
   text: string;
   hash: string;
-  /** Hash of the plan-relevant policy (without llm/confluence/artifactory): service and model settings never stale a plan. */
+  /** Hash of the plan-relevant policy (without llm): model settings never stale a plan. */
   planHash: string;
   policy: Policy;
   /** Dotted paths whose value is still an unresolved placeholder. */

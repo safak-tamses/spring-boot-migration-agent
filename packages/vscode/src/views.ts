@@ -54,11 +54,3 @@ export class ApprovalsProvider extends Provider {
     return items.length ? items : [new Item('No approvals', { icon: 'check' })];
   }
 }
-
-export class KnowledgeProvider extends Provider {
-  roots(): Item[] {
-    const k = this.c.snapshot.knowledge;
-    if (!k.length) return [new Item('No knowledge sources (knowledge/*.md or Confluence)', { icon: 'info' })];
-    return k.map((s) => new Item(`${s.slot}${s.scope ? ` (${s.scope})` : ''}`, { description: s.state, icon: s.state === 'approved' ? 'pass' : s.state === 'invalid' ? 'warning' : 'book', tooltip: s.source, command: { title: 'Open', command: 'vscode.open', arguments: [this.c.file(s.source.split(':')[0]!)] } }));
-  }
-}

@@ -18,7 +18,7 @@ test('targets/target/inputs use policy and the existing user-inputs schema', asy
   const c = composeWith(new FakeRunner());
   const cap = captureIo(root);
   assert.equal(await main(['targets', '--repo', root], cap.io, { compose: c }), 0);
-  assert.match(cap.text(), /3\.5 \*\s+3\.5\.16\s+3\.4→3\.5/);
+  assert.match(cap.text(), /3\.5\s+3\.4 \(3\.4\.13\) → 3\.5\s/);
   const bad = captureIo(root);
   assert.equal(await main(['target', '3.3', '--repo', root], bad.io, { compose: c }), 1);
   assert.equal(await main(['target', '3.5', '--repo', root], captureIo(root).io, { compose: c }), 0);

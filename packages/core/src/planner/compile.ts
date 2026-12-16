@@ -44,12 +44,12 @@ export function compilePlan({ ctx, runbook, registry, now = () => new Date() }: 
   if (!ctx.inventory) throw new SbuError('PLAN_INVALID', 'inventory (F0.4) is missing');
   problems.push(...inputs.conflicts.map((c) => `input conflict: ${c}`), ...inputs.missing.map((m) => `input missing: ${m}`));
   if (!inputs.boot.version) problems.push('current Boot version unresolved (IN-04)');
-  if (!inputs.target.minor) problems.push('target Boot minor not selected (IN-05)');
+  if (!inputs.target.minor) problems.push('target Boot version not selected (IN-05)');
   const p = ctx.policy.policy;
   if (p.changeRequest?.required && !inputs.changeRequest) problems.push('policy requires a change request (IN-09)');
   // IN-13 (llm mode) is a runtime setting: model choice may change during an upgrade without re-planning.
   if (inputs.tools.rewritePlugin && inputs.tools.rewritePlugin !== p.tools.rewrite.plugin) problems.push('IN-10: resolved rewrite plugin differs from policy');
-  const { jumps, problems: jp } = inputs.boot.version && inputs.target.minor ? deriveJumps(ctx, inputs.boot.version, inputs.target.minor) : { jumps: [], problems: [] };
+  const { jumps, problems: jp } = inputs.boot.version && inputs.target.minor ? deriveJumps(ctx, inputs.boot.version, inputs.target.pin ?? inputs.target.minor) : { jumps: [], problems: [] };
   problems.push(...jp);
   const needed = neededPolicyPaths(ctx, jumps);
   problems.push(...unresolvedPaths(ctx, needed).map((x) => `policy ${x} is required by this plan but missing or a placeholder`));

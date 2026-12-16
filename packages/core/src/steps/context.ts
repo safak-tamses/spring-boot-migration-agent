@@ -1,5 +1,4 @@
 import type { ApprovalStore } from '../approvals.js';
-import type { VersionCatalog } from '../artifactory/catalog.js';
 import type { EvidenceStore } from '../engine/evidence.js';
 import type { GitOps } from '../engine/git.js';
 import type { EngineEvent, EngineState, PhaseState, StepOutcome } from '../engine/types.js';
@@ -20,7 +19,7 @@ import type { Maven } from './maven.js';
 export interface StepServices {
   policy: LoadedPolicy; fs: NodeFileSystem; exec: Exec; git: GitOps; maven: Maven; app: AppRunner;
   evidence: EvidenceStore; approvals: ApprovalStore; llm: SlotRunner; records: LlmRecordStore; knowledge: KnowledgeView;
-  http: HttpClient; catalog: VersionCatalog; runbook: Runbook; registry: Registry; decider: string;
+  http: HttpClient; runbook: Runbook; registry: Registry; decider: string;
   env: Record<string, string | undefined>; now: () => Date;
 }
 

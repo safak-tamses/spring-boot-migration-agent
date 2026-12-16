@@ -19,7 +19,7 @@ export interface KnowledgeBinding { itemId: string; slot: SlotId; scope: string;
 export interface KnowledgeLock { version: 1; sources: Record<string, string>; bindings: KnowledgeBinding[]; lockedAt: string }
 
 export const KNOWLEDGE_LOCK = '.spring-upgrade/knowledge.lock.json';
-export const DEFAULT_KNOWLEDGE_DIRS = ['knowledge', '.spring-upgrade/knowledge', '.spring-upgrade/cache/confluence/pages'];
+export const DEFAULT_KNOWLEDGE_DIRS = ['knowledge', '.spring-upgrade/knowledge'];
 
 /** Parse knowledge markdown: blocks marked with <!-- slot: X --> (and optional <!-- scope: 3.5 -->) followed by a ```json fence. */
 export function parseKnowledgeMarkdown(source: string, text: string): KnowledgeItem[] {
