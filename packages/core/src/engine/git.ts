@@ -112,7 +112,9 @@ export class GitOps {
   }
 }
 
-export function commitMessage(key: string, step: string | undefined, kind: string, summary: string, extra: Record<string, string> = {}): string {
+/** Commit message of an agent commit; `prefix` is the work item (COMPASS-1234) company hooks require first. */
+export function commitMessage(key: string, step: string | undefined, kind: string, summary: string, extra: Record<string, string> = {}, prefix?: string): string {
   const trailers = [`Sbu-Kind: ${kind}`, ...(step ? [`Sbu-Step: ${step}`] : []), `Sbu-Phase: ${key}`, ...Object.entries(extra).map(([k, v]) => `${k}: ${v}`)];
-  return `sbu(${key}): ${kind}${step ? ` ${step}` : ''} ${summary}`.slice(0, 120) + `\n\n${trailers.join('\n')}\n`;
+  const subject = `${prefix ? `${prefix} ` : ''}sbu(${key}): ${kind}${step ? ` ${step}` : ''} ${summary}`;
+  return subject.slice(0, 120) + `\n\n${trailers.join('\n')}\n`;
 }

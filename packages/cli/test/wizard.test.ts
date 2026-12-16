@@ -35,18 +35,18 @@ test('help lists the deterministic wizard and init with Maven/JDK paths', () => 
   assert.doesNotMatch(helpText(), /Confluence token|SBU_CONFLUENCE_TOKEN|ARTIFACTORY/);
 });
 
-test('first run asks only the Maven path, the JDK path, the base branch and the target; the policy is embedded and git-ignored', async () => {
+test('first run asks only the Maven path, the JDK path, the base branch, the target, the work item and the branch name; the policy is embedded and git-ignored', async () => {
   const root = bare('3.3.2');
   const current = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
   execFileSync('git', ['branch', 'release/1.0'], { cwd: root });
   const t = tools();
   const runner = new FakeRunner();
   runner.effectivePom = effectivePomFor('3.3.2');
-  const p = new ScriptedPrompter([{ text: t.maven }, { text: t.jdk }, { select: /^release\/1\.0$/ }, { select: /^3\.5\.16$/ }]);
+  const p = new ScriptedPrompter([{ text: t.maven }, { text: t.jdk }, { select: /^release\/1\.0$/ }, { select: /^3\.5\.16$/ }, { text: 'compass-1234' }, { text: undefined }]);
   const cap = captureIo(root, { PATH: '' });
   await main(['wizard', '--repo', root], cap.io, { prompter: p, compose: composeWith(runner) });
   assert.equal(p.remaining, 0, cap.text());
-  assert.deepEqual(p.asked.map((a) => a.kind), ['text', 'text', 'select', 'select'], 'no other question is asked');
+  assert.deepEqual(p.asked.map((a) => a.kind), ['text', 'text', 'select', 'select', 'text', 'text'], 'no other question is asked');
   // The upgrade branch starts from a branch the developer picks; the checked-out one is offered first.
   assert.deepEqual(p.asked[2]!.choices, [current, 'release/1.0']);
   // Only standard versions above 3.3.2 are offered.
@@ -59,6 +59,8 @@ test('first run asks only the Maven path, the JDK path, the base branch and the 
   const ui = JSON.parse(readFileSync(path.join(root, '.spring-upgrade/user-inputs.json'), 'utf8'));
   assert.equal(ui.targetBoot, '3.5.16');
   assert.equal(ui.baseBranch, 'release/1.0');
+  assert.equal(ui.workItem, 'COMPASS-1234');
+  assert.equal(ui.workBranch, 'upgrade/spring-boot-3.5.16-COMPASS-1234');
   assert.deepEqual(ui.localStart, { possible: false });
   // The engine ran with the policy's Maven, never a Confluence/Artifactory call.
   assert.ok(runner.calls.some((c) => c.command === 'mvn'), cap.text());
@@ -113,7 +115,7 @@ test('a company parent whose version follows Boot (3.3.2-SNAPSHOT brings 3.3.2) 
   assert.equal(await main(['init', '--repo', root, '--maven', t.maven, '--java', t.jdk], captureIo(root).io), 0);
   const runner = new FakeRunner();
   runner.effectivePom = effectivePomFor('3.3.2');
-  const p = new ScriptedPrompter([{ select: 0 }, { select: /^3\.5\.8$/ }]);
+  const p = new ScriptedPrompter([{ select: 0 }, { select: /^3\.5\.8$/ }, { text: 'COMPASS-77' }, { text: 'feature/COMPASS-77-boot-3.5.8' }]);
   const cap = captureIo(root, { PATH: '' });
   await main(['wizard', '--repo', root], cap.io, { prompter: p, compose: composeWith(runner) });
   assert.deepEqual(p.asked[1]!.choices, ['3.4.5', '3.5.8', '3.5.16', '4.1.1'], cap.text());
@@ -142,4 +144,17 @@ test('a company parent whose version does not follow Boot is refused before any 
   assert.notEqual(code, 0);
   assert.match(cap.text(), /company parent com\.example:company-parent:7\.0\.0 brings Spring Boot 3\.3\.2, but its version does not follow the Boot version/);
   assert.equal(execFileSync('git', ['branch', '--list', 'upgrade/*'], { cwd: root, encoding: 'utf8' }).trim(), '');
+});
+
+test('work item and branch name answers are checked: TEAM-1234 only, valid and new branch names only', async () => {
+  const { workItemProblem, workBranchProblem, defaultWorkBranch } = await import('@spring-upgrade/core/node');
+  assert.equal(workItemProblem('COMPASS-1234'), undefined);
+  assert.equal(workItemProblem('compass-1234'), undefined);
+  assert.match(workItemProblem('COMPASS1234')!, /TEAM-1234/);
+  assert.match(workItemProblem('1234')!, /TEAM-1234/);
+  assert.equal(defaultWorkBranch('3.5.8', 'COMPASS-1234'), 'upgrade/spring-boot-3.5.8-COMPASS-1234');
+  assert.equal(workBranchProblem('feature/COMPASS-1234', ['main']), undefined);
+  assert.match(workBranchProblem('main', ['main'])!, /already exists/);
+  assert.ok(workBranchProblem('bad name', []));
+  assert.ok(workBranchProblem('a..b', []));
 });

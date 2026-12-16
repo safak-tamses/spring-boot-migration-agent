@@ -94,7 +94,7 @@ const F0_2: StepExecutor = {
     const usesCloud = r.poms.some((p) => p.dependencies('dependencyManagement').some((d) => `${d.groupId}:${d.artifactId}` === CLOUD_BOM));
     const inputs: ResolvedInputs = {
       version: 1,
-      repo: { root: '.', baseBranch, currentBranch, workBranch: target ? `upgrade/spring-boot-${targetVersion ?? target}${cr ? `-${cr.replace(/[^\w.-]/g, '')}` : ''}` : undefined },
+      repo: { root: '.', baseBranch, currentBranch, workBranch: ui.workBranch ?? (target ? `upgrade/spring-boot-${targetVersion ?? target}${cr ? `-${cr.replace(/[^\w.-]/g, '')}` : ''}` : undefined) },
       buildTool: 'maven', wrapper: r.wrapper, modules: r.modules,
       boot: { source: enterprise ? 'enterprise-parent' : stat.source, version: bootVersion, minor: bootVersion ? minorOf(bootVersion) : undefined, refs: stat.refs, effective: Object.fromEntries(effective.map((e) => [e.artifactId, e.boot ?? ''])) },
       target: { minor: target, pin: targetVersion },

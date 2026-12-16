@@ -2,7 +2,7 @@
   "name": "spring-upgrade-agent",
   "displayName": "Spring Upgrade Agent",
   "description": "Deterministic Spring Boot upgrades from an embedded policy and OpenRewrite, run from the command palette; no AI model, no external service.",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "publisher": "spring-upgrade",
   "private": true,
   "license": "UNLICENSED",
@@ -81,6 +81,11 @@
         "category": "Spring Upgrade"
       },
       {
+        "command": "sbu.setWorkItem",
+        "title": "Set work item for commits (TEAM-1234)…",
+        "category": "Spring Upgrade"
+      },
+      {
         "command": "sbu.approve",
         "title": "Approve…",
         "category": "Spring Upgrade"
@@ -145,6 +150,10 @@
         },
         {
           "command": "sbu.openTodo",
+          "when": "workspaceFolderCount > 0"
+        },
+        {
+          "command": "sbu.setWorkItem",
           "when": "workspaceFolderCount > 0"
         },
         {

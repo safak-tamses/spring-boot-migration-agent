@@ -332,3 +332,9 @@ test('start over: work branch kept as -abandoned-1, run evidence archived, knowl
   assert.match(r.message, /TOOLING_APPROVAL/, 'F0 and F1 ran again and reached the same point');
   assert.equal((await open()).state.workBranch, 'upgrade/test');
 });
+
+test('agent commit messages start with the work item when one is set', async () => {
+  const { commitMessage } = await import('../src/engine/git.js');
+  assert.match(commitMessage('J1/F3', 'F3.4', 'automation', 'recipe applied', {}, 'COMPASS-1234'), /^COMPASS-1234 sbu\(J1\/F3\): automation F3\.4 recipe applied\n\nSbu-Kind: automation/);
+  assert.match(commitMessage('J1/F3', undefined, 'evidence', 'x'), /^sbu\(J1\/F3\): evidence x/);
+});

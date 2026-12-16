@@ -2,7 +2,7 @@
 
 Deterministic, evidence-backed Spring Boot upgrades for Maven projects. The agent works only from a policy that is
 **embedded in the agent**: no Confluence, no Artifactory, no model. OpenRewrite does the migration, the policy fixes
-every version, and the developer makes one decision: the version to upgrade to.
+every version; the developer picks the base branch, the version to upgrade to, the work item and the branch name.
 
 | Package | What it is |
 |---|---|
@@ -64,7 +64,15 @@ The policy is embedded in the agent; only the **Maven installation directory** a
 
 Approvals that are not a real choice (inputs, plan, rewrite patch, evidence, review, …) are recorded by the policy
 (`approvals.auto: true`, decider `policy (deterministic)`), so the run does not stop for them. The developer is asked
-only for the paths (once) and the target version. A run stops for the developer only when something must be done by
+only for the paths (once), the base branch, the target version, the **work item** and the **branch name**:
+
+- **Work item** (`TEAM-1234`, e.g. `COMPASS-1234`): every agent commit message starts with it
+  (`COMPASS-1234 sbu(J1/F3): automation F3.4 …`), as company commit hooks require. Without it the run stops before
+  the branch is created. Terminal: `sbu inputs --work-item COMPASS-1234`; VS Code: *Set work item for commits…*.
+- **Branch name**: proposed as `upgrade/spring-boot-<target>-<work item>`; any valid name that does not exist yet
+  (`sbu inputs --work-branch <name>`).
+
+A run stops for the developer only when something must be done by
 hand, e.g. compile errors OpenRewrite could not fix or failing tests. Optional: `sbu inputs --local-start yes` (or
 *Local application start* in VS Code) lets the agent start the application and check health; the default is not to.
 

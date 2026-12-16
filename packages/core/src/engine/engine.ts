@@ -20,6 +20,7 @@ import { ALL_EXECUTORS, executorMap } from '../steps/index.js';
 import type { StepContext, StepExecutor, StepServices } from '../steps/context.js';
 import { shortId } from '../util/hash.js';
 import { commitMessage } from './git.js';
+import { EMBEDDED_POLICY_SOURCE } from '../policy/embedded.js';
 import { EvidenceStore } from './evidence.js';
 import { LOCK_FILES, PATHS, POLICY_IGNORE, RUNTIME_DIR, RUNTIME_GITIGNORE, evidenceDir, phaseSequence } from './paths.js';
 import { compareByContent } from '../steps/patch-content.js';
@@ -77,6 +78,18 @@ export class Engine {
     const data = { ...d, ...cmp, patchEqual: cmp.equal, recomparedAt: this.s.now().toISOString() };
     await this.s.evidence.writeResult({ ...r, data, summary: `recipe applied; dry-run ${cmp.equal ? 'matches' : 'DIFFERS FROM'} run (content comparison)` });
     await this.s.evidence.writeArtifact(key, 'F3.4', 'rewrite-run.json', data);
+  }
+
+  /** Agent commit message with the developer's work item (COMPASS-1234) first, as company hooks require. */
+  private async msg(...args: Parameters<typeof commitMessage>): Promise<string> {
+    const ui = await readUserInputs(this.s.fs);
+    return commitMessage(args[0], args[1], args[2], args[3], args[4] ?? {}, ui.workItem);
+  }
+
+  /** The embedded policy (VS Code, or sbu init/wizard) commits only with a work item: company hooks refuse others. */
+  private workItemRequired(): boolean {
+    const p = this.s.policy.path.replace(/\\/g, '/');
+    return p === EMBEDDED_POLICY_SOURCE || p.endsWith('.spring-upgrade/policy/policy.yaml');
   }
 
   /** Reasons the locked plan no longer matches its inputs (runbook/policy/knowledge/engine). */
@@ -243,8 +256,10 @@ export class Engine {
       const drift = await measureEnvironment(this.s.exec, this.s.maven, this.s.policy, plan.javaReleases, this.controller!.signal);
       this.s.exec.drain();
       if (this.state.envHash && drift.envHash !== this.state.envHash) return this.blocked(key, undefined, 'environment drift since F0.1 (JDK/Maven/OS/settings changed)', [{ title: 'Environment drift', reason: `env hash ${drift.envHash.slice(0, 12)} != locked ${this.state.envHash.slice(0, 12)}`, owner: 'platform', instruction: 'Restore the locked JDK/Maven/settings environment (R11)', verification: 'sbu run', blocking: true }]);
+      if (this.workItemRequired() && !(await readUserInputs(this.s.fs)).workItem) return this.blocked(key, undefined, 'no work item for the commit messages (e.g. COMPASS-1234)', [{ title: 'Set the work item', reason: 'every agent commit starts with the work item; company hooks refuse commits without it', owner: 'developer', instruction: 'Spring Upgrade: Start upgrade… asks for it, or run: sbu inputs --work-item TEAM-1234', verification: 'sbu run', blocking: true }]);
       if (!this.state.workBranch) {
-        const work = inputs?.repo.workBranch ?? `upgrade/spring-boot-${plan.target.minor}`;
+        // The developer's branch name wins until the branch exists (it may be set after F0.2 resolved the inputs).
+        const work = (await readUserInputs(this.s.fs)).workBranch ?? inputs?.repo.workBranch ?? `upgrade/spring-boot-${plan.target.minor}`;
         const dirty = await git.dirty();
         if (dirty.length) return this.blocked(key, undefined, `working tree is not clean (${dirty.slice(0, 5).join(', ')})`, [{ title: 'Clean the working tree', reason: 'R12', owner: 'developer', instruction: 'Commit or discard changes yourself', verification: 'git status clean', blocking: true }]);
         if (await git.branchExists(work)) return this.blocked(key, undefined, `work branch ${work} already exists`, [{ title: `Branch ${work} exists`, reason: 'the engine never reuses or overwrites an unknown branch', owner: 'developer', instruction: `Delete or rename ${work} yourself, or set another base/CR`, verification: 'sbu run', blocking: true }]);
@@ -252,7 +267,7 @@ export class Engine {
         this.state.workBranch = work;
         await this.ensureRuntimeIgnore();
         await this.store.save();
-        const sha = await git.commit([...LOCK_FILES.filter((f) => this.s.fs.exists(f)), RUNTIME_DIR], commitMessage('J0/F0', undefined, 'lock', `baseline locks and F0 evidence (plan ${plan.planHash.slice(0, 12)})`));
+        const sha = await git.commit([...LOCK_FILES.filter((f) => this.s.fs.exists(f)), RUNTIME_DIR], await this.msg('J0/F0', undefined, 'lock', `baseline locks and F0 evidence (plan ${plan.planHash.slice(0, 12)})`));
         if (sha) this.emit({ type: 'commit', key: 'J0/F0', sha, kind: 'lock', message: 'baseline locks and evidence' });
       }
       if ((await git.currentBranch()) !== this.state.workBranch) {
@@ -302,7 +317,7 @@ export class Engine {
     if (ps.status === 'Fixing') {
       await this.recompareRewrite(key);
       if (dirty.length) {
-        const sha = await git.commit('all', commitMessage(key, undefined, 'manual', `developer fix after gate failure (${dirty.length} file(s))`));
+        const sha = await git.commit('all', await this.msg(key, undefined, 'manual', `developer fix after gate failure (${dirty.length} file(s))`));
         if (sha) this.emit({ type: 'commit', key, sha, kind: 'manual', message: 'developer fix after gate failure' });
       }
       for (const st of planned.steps) {
@@ -405,7 +420,7 @@ export class Engine {
     if (!cancelled && !step.mutating && after !== before && outcome.status === 'Passed') outcome = { status: 'Failed', summary: 'read-only step changed the working tree', data: outcome.data };
     if (!cancelled && outcome.status === 'Passed' && after && (step.mutating || outcome.commitKind)) {
       const kind = outcome.commitKind ?? 'automation';
-      const message = commitMessage(key, step.id, kind, outcome.summary.slice(0, 80));
+      const message = await this.msg(key, step.id, kind, outcome.summary.slice(0, 80));
       try {
         commit = await this.s.git.commit('all', message);
         if (commit) this.emit({ type: 'commit', key, sha: commit, kind, message: outcome.summary });
@@ -496,7 +511,7 @@ export class Engine {
       await this.refreshReport();
       if (this.state.workBranch && (await this.s.git.currentBranch()) === this.state.workBranch) {
         await this.ensureRuntimeIgnore();
-        const sha = await this.s.git.commit([RUNTIME_DIR], commitMessage(key, undefined, 'evidence', `phase evidence (gates passed, attempt ${attempt})`));
+        const sha = await this.s.git.commit([RUNTIME_DIR], await this.msg(key, undefined, 'evidence', `phase evidence (gates passed, attempt ${attempt})`));
         if (sha) this.emit({ type: 'commit', key, sha, kind: 'evidence', message: 'phase evidence' });
       }
       this.emit({ type: 'phase-end', key, status: 'Passed' });

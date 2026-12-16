@@ -68,6 +68,8 @@ export async function cmdInputs(ctx: CliContext): Promise<number> {
   const patch: UserInputsPatch = {};
   if (s('base-branch')) patch.baseBranch = s('base-branch');
   if (s('cr')) patch.changeRequest = s('cr');
+  if (s('work-branch')) patch.workBranch = s('work-branch');
+  if (s('work-item')) patch.workItem = s('work-item')!.trim().toUpperCase();
   if (s('ceiling')) patch.deploymentCeiling = s('ceiling');
   if (s('declared-current')) patch.declaredCurrentBoot = s('declared-current');
   if (s('local-start')) {

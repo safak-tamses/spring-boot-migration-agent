@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import * as path from 'node:path';
-import { CancelledError, EXIT_CODES, PATHS, SbuError, describeTarget, type RunResult } from '@spring-upgrade/core';
-import { baseBranchChoices, checkJavaHome, checkMavenHome, chooseBaseBranch, chooseTarget, detectJavaHome, detectMavenHome, managedPolicyPath, managedPolicyPaths, upgradeChoices, writeManagedPolicy } from '@spring-upgrade/core/node';
+import { CancelledError, EXIT_CODES, PATHS, SbuError, describeTarget, readUserInputs, type RunResult } from '@spring-upgrade/core';
+import { baseBranchChoices, chooseWorkBranch, chooseWorkItem, defaultWorkBranch, workBranchProblem, workItemProblem, checkJavaHome, checkMavenHome, chooseBaseBranch, chooseTarget, detectJavaHome, detectMavenHome, managedPolicyPath, managedPolicyPaths, upgradeChoices, writeManagedPolicy } from '@spring-upgrade/core/node';
 import { NonInteractivePrompter, TerminalPrompter, type Prompter } from '../prompt.js';
 import type { CliContext } from '../runtime.js';
 import { executeRun, printBlockers } from './run.js';
@@ -70,7 +70,16 @@ async function wizard(ctx: CliContext, p: Prompter): Promise<number> {
     }
     const target = await p.select('Upgrade to', selectable.map((o) => ({ label: o.target, value: o.target, hint: describeTarget(o) })), { default: selectable.length - 1 });
     await chooseTarget(c, choices.options, target, ctx.decider());
-    say(`Target ${target}. Running the upgrade…`);
+    // 3. Work item for the commit messages and the name of the upgrade branch.
+    const item = (await chooseWorkItem(c, await p.text('Work item for the commit messages (TEAM-1234)', { validate: workItemProblem }), ctx.decider())).workItem!;
+    const existing = await c.git.localBranches();
+    const branch = await p.text('Name of the upgrade branch', { default: defaultWorkBranch(target, item), validate: (v) => workBranchProblem(v, existing) });
+    await chooseWorkBranch(c, branch, ctx.decider());
+    say(`Target ${target}, branch ${branch}, commits start with ${item}. Running the upgrade…`);
+  }
+  if (!(await readUserInputs(c.fs)).workItem) {
+    // An upgrade started before the work item existed: its next commits need it too.
+    await chooseWorkItem(c, await p.text('Work item for the commit messages (TEAM-1234)', { validate: workItemProblem }), ctx.decider());
   }
 
   // 3. Run to the end (or the first point that needs the developer).

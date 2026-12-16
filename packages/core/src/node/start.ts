@@ -1,4 +1,4 @@
-import { readUserInputs, writeUserInputs, type UserInputs } from '../inputs.js';
+import { branchNameProblem, normalizeWorkItem, readUserInputs, writeUserInputs, type UserInputs } from '../inputs.js';
 import { PATHS } from '../engine/paths.js';
 import type { UpgradePlan } from '../planner/types.js';
 import { jdkHomeFor } from '../policy/chain.js';
@@ -96,4 +96,33 @@ export async function chooseBaseBranch(c: Composed, branch: string, decidedBy: s
     await c.git.checkout(branch);
   }
   return writeUserInputs(c.fs, c.policy.policy, { baseBranch: branch, decidedBy });
+}
+
+/** Default name of the upgrade branch: upgrade/spring-boot-<target>-<work item>. */
+export function defaultWorkBranch(target: string, workItem?: string): string {
+  return `upgrade/spring-boot-${target}${workItem ? `-${workItem}` : ''}`;
+}
+
+/** Answer check for the work item question (TEAM-1234). */
+export function workItemProblem(v: string): string | undefined {
+  return normalizeWorkItem(v) ? undefined : 'enter the work item as TEAM-1234 (team name, dash, work number), e.g. COMPASS-1234';
+}
+
+/** Answer check for the branch name question; `existing` are the local branches (a branch is never reused). */
+export function workBranchProblem(v: string, existing: readonly string[]): string | undefined {
+  return branchNameProblem(v) ?? (existing.includes(v.trim()) ? `branch ${v.trim()} already exists; choose another name` : undefined);
+}
+
+/** Record the work item every agent commit message starts with (COMPASS-1234). */
+export async function chooseWorkItem(c: Composed, item: string, decidedBy: string): Promise<UserInputs> {
+  const n = normalizeWorkItem(item);
+  if (!n) throw new SbuError('INPUT_INVALID', workItemProblem(item)!);
+  return writeUserInputs(c.fs, c.policy.policy, { workItem: n, decidedBy });
+}
+
+/** Record the name of the upgrade branch the agent creates from the base branch. */
+export async function chooseWorkBranch(c: Composed, name: string, decidedBy: string): Promise<UserInputs> {
+  const why = workBranchProblem(name, await c.git.localBranches());
+  if (why) throw new SbuError('INPUT_INVALID', why);
+  return writeUserInputs(c.fs, c.policy.policy, { workBranch: name.trim(), decidedBy });
 }

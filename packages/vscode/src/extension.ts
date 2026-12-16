@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import { existsSync } from 'node:fs';
 import * as path from 'node:path';
 import { describeTarget, EMBEDDED_POLICY_SOURCE, parsePolicy, PATHS, readUserInputs, renderEmbeddedPolicy, writeUserInputs, type EmbeddedPolicyPaths, type LoadedPolicy, type UserInputsPatch } from '@spring-upgrade/core';
-import { baseBranchChoices, checkJavaHome, checkMavenHome, chooseBaseBranch, chooseTarget, detectJavaHome, detectMavenHome, managedPolicyPaths, openEngine, upgradeChoices } from '@spring-upgrade/core/node';
+import { baseBranchChoices, chooseWorkBranch, chooseWorkItem, defaultWorkBranch, workBranchProblem, workItemProblem, checkJavaHome, checkMavenHome, chooseBaseBranch, chooseTarget, detectJavaHome, detectMavenHome, managedPolicyPaths, openEngine, upgradeChoices } from '@spring-upgrade/core/node';
 import { Controller } from './controller.js';
 
 /** A Maven root is a workspace folder with its own root pom.xml (nested fixture POMs do not count). */
@@ -114,6 +114,28 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     if (!pick) return false;
     await chooseTarget(c, choices.options, pick.target, controller.decider);
     output.appendLine(`Target ${pick.target} selected (current ${choices.current}).`);
+    if (!(await askWorkItem())) return false;
+    return pickWorkBranch(pick.target);
+  };
+
+  /** The work item every agent commit message starts with (COMPASS-1234); company hooks refuse commits without it. */
+  const askWorkItem = async (): Promise<boolean> => {
+    const c = await controller.compose();
+    const v = await vscode.window.showInputBox({ title: 'Work item for the commit messages', prompt: 'Team name and work number; every commit of the upgrade starts with it', placeHolder: 'COMPASS-1234', value: (await readUserInputs(c.fs)).workItem, ignoreFocusOut: true, validateInput: workItemProblem });
+    if (!v) return false;
+    const ui = await chooseWorkItem(c, v, controller.decider);
+    output.appendLine(`Commit messages start with ${ui.workItem}.`);
+    return true;
+  };
+
+  /** Name of the upgrade branch created from the base branch (default upgrade/spring-boot-<target>-<work item>). */
+  const pickWorkBranch = async (target: string): Promise<boolean> => {
+    const c = await controller.compose();
+    const existing = await c.git.localBranches();
+    const v = await vscode.window.showInputBox({ title: 'Name of the upgrade branch', prompt: 'The agent creates this branch from the base branch you picked', value: defaultWorkBranch(target, (await readUserInputs(c.fs)).workItem), ignoreFocusOut: true, validateInput: (x) => workBranchProblem(x, existing) });
+    if (!v) return false;
+    await chooseWorkBranch(c, v, controller.decider);
+    output.appendLine(`Upgrade branch: ${v.trim()}.`);
     return true;
   };
 
@@ -123,6 +145,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     // A started upgrade continues with its target; otherwise the developer picks the version first.
     const started = c.fs.exists(PATHS.planLock) || c.fs.exists(PATHS.state);
     if (!started && (!(await pickBase()) || !(await pickTarget()))) return;
+    // An upgrade started before the work item existed still needs it for its next commits.
+    if (!(await readUserInputs(c.fs)).workItem && !(await askWorkItem())) return;
     await controller.run({ kind: 'end' });
   });
   cmd('sbu.configurePaths', () => askPaths(true));
@@ -132,8 +156,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     if (c.fs.exists(PATHS.planLock)) { vscode.window.showWarningMessage('Spring Upgrade: an upgrade is already planned; its target cannot change (restart J0/F0 before the work branch exists to choose again).'); return; }
     if (await pickBase()) await pickTarget();
   });
-  cmd('sbu.run', () => controller.run({ kind: 'end' }));
-  cmd('sbu.runNext', () => controller.run({ kind: 'next' }));
+  const ensureWorkItem = async () => !!(await readUserInputs((await controller.compose()).fs)).workItem || askWorkItem();
+  cmd('sbu.run', async () => { if (await ensureWorkItem()) await controller.run({ kind: 'end' }); });
+  cmd('sbu.runNext', async () => { if (await ensureWorkItem()) await controller.run({ kind: 'next' }); });
+  cmd('sbu.setWorkItem', () => askWorkItem());
   cmd('sbu.cancel', () => controller.cancel());
   cmd('sbu.status', async () => {
     await controller.refresh();
