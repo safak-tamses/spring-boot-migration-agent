@@ -242,7 +242,7 @@ const F0_8: StepExecutor = {
     const { outcome } = await awaitApproval(ctx, { kind: 'plan', ref: `${ctx.key}/F0.8`, fingerprint: plan.planHash, title: `Approve upgrade plan ${plan.current.version} → ${plan.target.pin}: ${summary}`, details: `planHash ${plan.planHash}\nwarnings: ${plan.slots.warnings.join('; ') || 'none'}` }, { planHash: plan.planHash, jumps: plan.jumps.length });
     if (outcome) return outcome;
     await ctx.fs.writeJson(PATHS.planLock, plan);
-    await ctx.fs.writeJson(PATHS.policyLock, { path: path.relative(ctx.fs.root, ctx.policy.path) || ctx.policy.path, hash: ctx.policy.hash, lockedAt: ctx.now().toISOString() });
+    await ctx.fs.writeJson(PATHS.policyLock, { path: path.isAbsolute(ctx.policy.path) ? path.relative(ctx.fs.root, ctx.policy.path) || ctx.policy.path : ctx.policy.path, hash: ctx.policy.hash, lockedAt: ctx.now().toISOString() });
     if (!ctx.fs.exists(PATHS.knowledgeLock)) await ctx.fs.writeJson(PATHS.knowledgeLock, { version: 1, sources: {}, bindings: [], lockedAt: ctx.now().toISOString() });
     return passed(`plan approved and locked: ${summary}`, { planHash: plan.planHash, jumps: plan.jumps.map((j) => j.key), warnings: plan.slots.warnings });
   },

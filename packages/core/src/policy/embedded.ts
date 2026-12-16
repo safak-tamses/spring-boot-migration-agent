@@ -49,6 +49,9 @@ export interface EmbeddedPolicyPaths { mavenHome?: string; javaHome?: string }
 const q = (s: string) => JSON.stringify(s);
 
 /** The policy file text with the user's Maven and JDK paths (unset paths stay placeholders). */
+/** Source label of a policy that lives only in memory (no file in the project). */
+export const EMBEDDED_POLICY_SOURCE = 'embedded policy (Spring Upgrade extension)';
+
 export function renderEmbeddedPolicy(paths: EmbeddedPolicyPaths = {}): string {
   const recipes = Object.entries(EMBEDDED_RECIPES).map(([k, r]) => `      ${q(k)}: { recipe: ${q(r)}, artifacts: [${q(REWRITE_SPRING)}] }`).join('\n');
   return `# Spring Upgrade Agent policy (embedded in the agent).

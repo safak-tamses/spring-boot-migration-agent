@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import * as path from 'node:path';
-import { buildReport, EXIT_CODES, type Approval, type Composed, type EngineEvent, type RunResult, type RunUntil, type UpgradeReport } from '@spring-upgrade/core';
+import { buildReport, EXIT_CODES, type Approval, type Composed, type EngineEvent, type LoadedPolicy, type RunResult, type RunUntil, type UpgradeReport } from '@spring-upgrade/core';
 import { composeServices, openEngine } from '@spring-upgrade/core/node';
 import { vscodeProvider } from './lm.js';
 
@@ -13,15 +13,18 @@ export class Controller implements vscode.Disposable {
   private abort?: AbortController;
   snapshot: Snapshot = { approvals: [], running: false, model: 'off' };
 
-  constructor(readonly root: string, public policyPath: string | undefined, readonly output: vscode.OutputChannel) {}
+  /** policy: the embedded policy built in memory from the stored Maven/JDK paths; undefined until they are set. */
+  constructor(readonly root: string, private readonly policy: () => LoadedPolicy | undefined, readonly output: vscode.OutputChannel) {}
 
   dispose(): void { this.cancel(); }
 
   async compose(): Promise<Composed> {
     const cfg = vscode.workspace.getConfiguration('sbu');
     const knowledgeDirs = cfg.get<string[]>('knowledgeDirs') ?? [];
+    const policy = this.policy();
+    if (!policy) throw new Error('the Maven and JDK paths are not set: run "Spring Upgrade: Set Maven and JDK paths…"');
     return composeServices({
-      repoRoot: this.root, cwd: this.root, policyPath: this.policyPath,
+      repoRoot: this.root, cwd: this.root, policy,
       knowledgeDirs: knowledgeDirs.length ? knowledgeDirs : undefined,
       modelSmall: cfg.get<string>('modelSmall') || undefined, modelDefault: cfg.get<string>('modelDefault') || undefined,
       llmProvider: cfg.get<string>('modelSource') === 'vscode' ? vscodeProvider() : undefined,

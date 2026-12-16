@@ -2,7 +2,7 @@
   "name": "spring-upgrade-agent",
   "displayName": "Spring Upgrade Agent",
   "description": "Deterministic Spring Boot upgrades from an embedded policy and OpenRewrite, run from the command palette: pick a standard version, the agent does the rest.",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "publisher": "spring-upgrade",
   "private": true,
   "license": "UNLICENSED",
@@ -67,7 +67,7 @@
       },
       {
         "command": "sbu.openPolicy",
-        "title": "Open policy",
+        "title": "Show embedded policy",
         "category": "Spring Upgrade"
       },
       {
@@ -168,10 +168,17 @@
     "configuration": {
       "title": "Spring Upgrade",
       "properties": {
-        "sbu.policyPath": {
+        "sbu.mavenHome": {
           "type": "string",
           "default": "",
-          "description": "Policy file (relative to the workspace). Empty: the embedded policy generated at .spring-upgrade/policy/policy.yaml (git-ignored), created on first start from your Maven and JDK paths."
+          "scope": "machine",
+          "description": "Maven installation directory (the folder that contains bin/mvn). Asked on first start; used by the policy embedded in the extension."
+        },
+        "sbu.javaHome": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "JDK 17+ installation directory (the folder that contains bin/java). Asked on first start; used by the policy embedded in the extension."
         },
         "sbu.knowledgeDirs": {
           "type": "array",

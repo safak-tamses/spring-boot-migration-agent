@@ -4,13 +4,14 @@ Deterministic Spring Boot upgrades from a policy embedded in the extension and O
 Artifactory, no model, and no views: everything runs from the command palette (Ctrl+Shift+P / Cmd+Shift+P →
 *Spring Upgrade: …*), progress goes to the *Spring Upgrade* output channel.
 
-- **First start:** asks for the Maven installation directory and a JDK 17+ directory, writes them into the embedded
-  policy at `.spring-upgrade/policy/policy.yaml` (git-ignored, never committed), then lists the standard versions above
-  the project's version (2.7.11, 3.1.5, 3.2.5, 3.3.2, 3.4.5, 3.5.8, 3.5.16, 4.1.1). Pick one and the upgrade runs.
+- **First start:** asks for the Maven installation directory and a JDK 17+ directory once per machine and keeps them in
+  the user settings `sbu.mavenHome` / `sbu.javaHome`. The policy stays inside the extension: nothing is written to the
+  project. Then it lists the standard versions above the project's version (2.7.11, 3.1.5, 3.2.5, 3.3.2, 3.4.5, 3.5.8,
+  3.5.16, 4.1.1). Pick one and the upgrade runs.
 - **Spring Upgrade: Start upgrade…** — the same flow later; an upgrade already started simply continues.
 - **Spring Upgrade: Show status** — source/target, phases, next step and anything you must do, in the output channel.
 - **Run / resume, Run next step, Pause / cancel, Select target version…, Set Maven and JDK paths…, Approve…/Reject…
-  (only real choices), Open report/todo/policy, Restart failed phase…, Recover interrupted step…**
+  (only real choices), Open report/todo, Show embedded policy, Restart failed phase…, Recover interrupted step…**
 
 The same upgrade runs from a terminal with the `sbu` CLI (`sbu wizard`, or `sbu init`, `sbu target`, `sbu run`).
 

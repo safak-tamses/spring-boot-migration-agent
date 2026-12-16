@@ -1,8 +1,8 @@
 import * as vscode from 'vscode';
 import { existsSync } from 'node:fs';
 import * as path from 'node:path';
-import { describeTarget, MANAGED_POLICY, PATHS, readUserInputs, writeUserInputs, type UserInputsPatch } from '@spring-upgrade/core';
-import { checkJavaHome, checkMavenHome, chooseTarget, detectJavaHome, detectMavenHome, managedPolicyPaths, openEngine, upgradeChoices, writeManagedPolicy } from '@spring-upgrade/core/node';
+import { describeTarget, EMBEDDED_POLICY_SOURCE, parsePolicy, PATHS, readUserInputs, renderEmbeddedPolicy, writeUserInputs, type EmbeddedPolicyPaths, type LoadedPolicy, type UserInputsPatch } from '@spring-upgrade/core';
+import { checkJavaHome, checkMavenHome, chooseTarget, detectJavaHome, detectMavenHome, managedPolicyPaths, openEngine, upgradeChoices } from '@spring-upgrade/core/node';
 import { Controller } from './controller.js';
 
 /** A Maven root is a workspace folder with its own root pom.xml (nested fixture POMs do not count). */
@@ -10,9 +10,18 @@ function findRepo(): string | undefined {
   return (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath).find((p) => existsSync(path.join(p, 'pom.xml')));
 }
 
-/** sbu.policyPath overrides; otherwise the embedded policy generated at .spring-upgrade/policy/policy.yaml. */
-function configuredPolicy(): string | undefined {
-  return vscode.workspace.getConfiguration('sbu').get<string>('policyPath') || undefined;
+/**
+ * The policy lives in the extension: the embedded template plus the Maven and JDK paths, which are kept in the
+ * machine-scoped settings sbu.mavenHome / sbu.javaHome (asked once per machine). Nothing is written to the project.
+ */
+function storedPaths(): EmbeddedPolicyPaths {
+  const cfg = vscode.workspace.getConfiguration('sbu');
+  return { mavenHome: cfg.get<string>('mavenHome') || undefined, javaHome: cfg.get<string>('javaHome') || undefined };
+}
+
+function embeddedPolicy(): LoadedPolicy | undefined {
+  const p = storedPaths();
+  return p.mavenHome && p.javaHome ? parsePolicy(renderEmbeddedPolicy(p), EMBEDDED_POLICY_SOURCE) : undefined;
 }
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
@@ -21,7 +30,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   context.subscriptions.push(output);
   output.appendLine(`Spring Upgrade Agent build ${(globalThis as { __SBU_BUILD__?: string }).__SBU_BUILD__ ?? 'dev'}`);
   if (!root) { output.appendLine('No Maven project (root pom.xml) in the workspace.'); return; }
-  const controller = new Controller(root, configuredPolicy(), output);
+  const controller = new Controller(root, embeddedPolicy, output);
   context.subscriptions.push(controller);
 
   const cmd = (id: string, fn: (...a: never[]) => unknown) => context.subscriptions.push(vscode.commands.registerCommand(id, async (...a: never[]) => {
@@ -29,13 +38,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   }));
 
   /**
-   * The only setup question: Maven and JDK paths, written into the embedded policy (git-ignored, never committed).
-   * Returns false when the developer cancels.
+   * The only setup question: Maven and JDK paths, stored in the VS Code user settings of this machine (never in the
+   * project). Returns false when the developer cancels.
    */
   const askPaths = async (force: boolean): Promise<boolean> => {
-    if (configuredPolicy()) return true;
-    const known = managedPolicyPaths(root);
-    if (!force && known?.mavenHome && known.javaHome) return true;
+    const stored = storedPaths();
+    if (!force && stored.mavenHome && stored.javaHome) return true;
+    // Earlier versions kept the paths in .spring-upgrade/policy/policy.yaml: offer them as defaults.
+    const legacy = managedPolicyPaths(root);
+    const known = { mavenHome: stored.mavenHome ?? legacy?.mavenHome, javaHome: stored.javaHome ?? legacy?.javaHome };
     const mavenHome = await vscode.window.showInputBox({
       title: 'Spring Upgrade (1/2): Maven', prompt: 'Maven installation directory (the folder that contains bin/mvn)',
       value: known?.mavenHome ?? detectMavenHome() ?? '', ignoreFocusOut: true, validateInput: (v) => checkMavenHome(v),
@@ -46,8 +57,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       value: known?.javaHome ?? detectJavaHome() ?? '', ignoreFocusOut: true, validateInput: (v) => checkJavaHome(v),
     });
     if (!javaHome) return false;
-    const file = writeManagedPolicy(root, { mavenHome, javaHome });
-    output.appendLine(`Policy written to ${path.relative(root, file)} (Maven ${mavenHome}, JDK ${javaHome}); it is git-ignored.`);
+    const cfg = vscode.workspace.getConfiguration('sbu');
+    await cfg.update('mavenHome', mavenHome.trim(), vscode.ConfigurationTarget.Global);
+    await cfg.update('javaHome', javaHome.trim(), vscode.ConfigurationTarget.Global);
+    output.appendLine(`Maven ${mavenHome.trim()} and JDK ${javaHome.trim()} saved in the VS Code settings of this machine; the policy stays inside the extension.`);
     return true;
   };
 
@@ -82,7 +95,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   cmd('sbu.start', async () => {
     if (!(await askPaths(false))) return;
-    controller.policyPath = configuredPolicy();
     const c = await controller.compose();
     // A started upgrade continues with its target; otherwise the developer picks the version first.
     const started = c.fs.exists(PATHS.planLock) || c.fs.exists(PATHS.state);
@@ -116,8 +128,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     output.show(true);
   });
   cmd('sbu.openPolicy', async () => {
-    const c = await controller.compose();
-    await vscode.window.showTextDocument(vscode.Uri.file(c.policy.path));
+    // Read-only view of the embedded policy with this machine's paths; it is not a project file.
+    const doc = await vscode.workspace.openTextDocument({ language: 'yaml', content: renderEmbeddedPolicy(storedPaths()) });
+    await vscode.window.showTextDocument(doc, { preview: true });
   });
   cmd('sbu.openReport', () => vscode.commands.executeCommand('markdown.showPreview', controller.file('.spring-upgrade/upgrade-report.md')));
   cmd('sbu.openTodo', () => vscode.window.showTextDocument(controller.file('.spring-upgrade/todo.md')));
@@ -159,11 +172,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.window.showInformationMessage(`Discarded ${d.length} path(s).`);
   });
 
-  context.subscriptions.push(vscode.workspace.onDidChangeConfiguration((e) => { if (e.affectsConfiguration('sbu.policyPath')) controller.policyPath = configuredPolicy(); }));
-
   // First start in this project: the only setup question (Maven and JDK paths), then the target choice and the run.
-  if (!configuredPolicy() && !existsSync(path.join(root, MANAGED_POLICY))) {
-    output.appendLine('No policy yet: asking for the Maven and JDK paths.');
+  if (!embeddedPolicy()) {
+    output.appendLine('First start on this machine: asking for the Maven and JDK paths.');
     void vscode.commands.executeCommand('sbu.start');
   } else output.appendLine('Ctrl+Shift+P → "Spring Upgrade: Start upgrade…" to pick a target or continue the upgrade.');
 }

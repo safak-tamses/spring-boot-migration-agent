@@ -28,6 +28,8 @@ export interface ComposeOptions {
   cwd?: string;
   env?: Record<string, string | undefined>;
   policyPath?: string;
+  /** An in-memory policy (the VS Code extension's embedded one); wins over policyPath and the project files. */
+  policy?: LoadedPolicy;
   runbookPath?: string;
   knowledgeDirs?: string[];
   /** JSON file with provider/model names only; secrets are rejected. */
@@ -115,7 +117,7 @@ export async function composeServices(opts: ComposeOptions = {}): Promise<Compos
   if (!existsSync(root)) throw new SbuError('NOT_FOUND', `project directory not found: ${root}`);
   const warnings: string[] = [];
   const fs = new NodeFileSystem(root);
-  const policy = loadPolicyFile(locatePolicy(root, opts.policyPath));
+  const policy = opts.policy ?? loadPolicyFile(locatePolicy(root, opts.policyPath));
   const registry = defaultRegistry();
   const http = opts.http ?? fetchHttp;
   const runbook = selectRunbook(opts, root, registry, warnings);

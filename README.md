@@ -29,13 +29,18 @@ above its current one (never down). Stops on the way use their pin (2.7.11, 3.1.
 The composites move versions to the newest patch of their minor; step F3.5 then pins the exact policy version.
 Spring Cloud projects get the policy train per stop (2021.0.9, 2022.0.5, 2023.0.6, 2024.0.3, 2025.0.3, 2025.1.5).
 
-## The policy file
+## The policy
 
-On first start the agent asks for the **Maven installation directory** and a **JDK 17+ directory** and writes the
-embedded policy with them to `.spring-upgrade/policy/policy.yaml`. That file holds machine paths, so it is listed in
-`.spring-upgrade/.gitignore` (`policy/`) and is never committed; the root `.gitignore` is left untouched so the working
-tree stays clean for the baseline. Everything else in it is fixed by the agent. A hand-written `policy.yaml` (or the
-`sbu.policyPath` setting / `--policy`) still works; `confluence:` and `artifactory:` sections are rejected.
+The policy is embedded in the agent; only the **Maven installation directory** and a **JDK 17+ directory** are yours.
+
+- **VS Code:** the extension asks for the two paths once per machine and keeps them in the machine-scoped user
+  settings `sbu.mavenHome` / `sbu.javaHome`. The policy is built in memory from the embedded template; no policy file
+  is written to the project (*Spring Upgrade: Show embedded policy* shows it read-only). Older settings such as
+  `sbu.policyPath` are ignored.
+- **Terminal (`sbu`):** `sbu init --maven … --java …` (or the first `sbu wizard` run) writes the embedded policy with
+  the paths to `.spring-upgrade/policy/policy.yaml`, listed in `.spring-upgrade/.gitignore` (`policy/`) so it is never
+  committed; the root `.gitignore` is left untouched so the working tree stays clean for the baseline. `--policy`
+  points to another file; `confluence:` and `artifactory:` sections are rejected.
 
 ## Decisions
 
@@ -55,7 +60,7 @@ npm run build     # embeds the runbook, compiles core/cli/vscode, bundles the ex
 npm test          # unit/integration tests (embedded policy, planner, gates, engine R7, CLI, wizard)
 npm run verify    # tests + runbook/registry/executor/evaluator parity
 npm link -w packages/cli   # optional: puts `sbu` on PATH
-npm run package:vscode     # builds packages/vscode/spring-upgrade-agent-1.0.0.vsix
+npm run package:vscode     # builds packages/vscode/spring-upgrade-agent-1.0.1.vsix
 ```
 
 ## Quick start
@@ -87,11 +92,11 @@ Exit codes: `0` complete/paused, `2` blocked, `3` failed/STOP, `130` cancelled, 
 | `SBU_DECIDER` | Identity recorded for your decisions |
 | `MAVEN_HOME`, `JAVA_HOME` | Only suggested as defaults for the two path questions |
 
-Artefacts live in `.spring-upgrade/` (locks, `user-inputs.json`, `state.json`, `approvals.json`, `evidence/`, report files). Raw Maven/app logs (`logs/`), caches and the generated policy (`policy/`) are git-ignored.
+Artefacts live in `.spring-upgrade/` (locks, `user-inputs.json`, `state.json`, `approvals.json`, `evidence/`, report files). Raw Maven/app logs (`logs/`), caches and the policy the CLI generates (`policy/`) are git-ignored.
 
 ## VS Code extension
 
-Install `packages/vscode/spring-upgrade-agent-1.0.0.vsix` (Extensions → … → Install from VSIX). The extension has no
+Install `packages/vscode/spring-upgrade-agent-1.0.1.vsix` (Extensions → … → Install from VSIX). The extension has no
 views or panels; it is used from the command palette (Ctrl+Shift+P / Cmd+Shift+P) and reports in the *Spring Upgrade*
 output channel. Opening a trusted workspace with a root `pom.xml` the first time asks for the Maven and JDK paths, then
 lists the standard versions above the project's version; pick one and the upgrade runs.
