@@ -107,7 +107,9 @@ export class FakeRunner implements ProcessRunner {
     if (args.includes('help:effective-pom')) {
       const out = args.find((a) => a.startsWith('-Doutput='))!.slice('-Doutput='.length);
       if (this.effectivePom === undefined) return res('[ERROR] Non-resolvable parent POM', '', 1);
-      writeFileSync(path.isAbsolute(out) ? out : path.join(opts.cwd ?? '.', out), this.effectivePom);
+      const file = path.isAbsolute(out) ? out : path.join(opts.cwd ?? '.', out);
+      mkdirSync(path.dirname(file), { recursive: true });
+      writeFileSync(file, this.effectivePom);
       return res('[INFO] BUILD SUCCESS');
     }
     return res('[INFO] BUILD SUCCESS');

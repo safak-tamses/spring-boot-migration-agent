@@ -1,10 +1,10 @@
 import * as path from 'node:path';
 import { PATHS } from '../engine/paths.js';
 import { compilePlan } from '../planner/compile.js';
-import type { ResolvedInputs, UpgradePlan } from '../planner/types.js';
+import type { EnterprisePins, ResolvedInputs, UpgradePlan } from '../planner/types.js';
 import { scanInventory, type Inventory } from '../inventory/scan.js';
-import { javaFor, jdkHomeFor, targetAllowed, targetPin } from '../policy/chain.js';
-import { BOOT_BOM, bootNotEditable, CLOUD_BOM, cloudVersionOf, javaReleaseOf } from '../pom/boot.js';
+import { javaFor, jdkHomeFor, stopsBetween, targetAllowed, targetPin } from '../policy/chain.js';
+import { BOOT_BOM, bootNotEditable, enterpriseParentsOf, parentVersionFor, CLOUD_BOM, cloudVersionOf, javaReleaseOf } from '../pom/boot.js';
 import { parseEffectivePom as parseEffective, type EffectiveProject } from '../pom/effective.js';
 import { projectFacts } from '../registry/facts.js';
 import { detectCurrentBoot } from '../targets/index.js';
@@ -39,7 +39,7 @@ const F0_2: StepExecutor = {
     const policy = ctx.policy.policy;
     const conflicts: string[] = [];
     const missing: string[] = [];
-    const stat = detectCurrentBoot(r.poms, policy.enterprise?.parents ?? []);
+    const stat = detectCurrentBoot(r.poms, enterpriseParentsOf(r.poms, policy.enterprise?.parents));
     const staticJava = parseJavaRelease(javaReleaseOf(r.poms[0]!));
     const eff = await ctx.maven.run(['help:effective-pom', '-Doutput=target/sbu-effective-pom.xml'], { jdk: staticJava && jdkHomeFor(policy, staticJava) ? staticJava : undefined, signal: ctx.signal, timeoutMs: 600000 });
     await ctx.log('effective-pom.log', eff.stdout + eff.stderr);
@@ -84,7 +84,12 @@ const F0_2: StepExecutor = {
     // IN-11: without a declaration the agent does not start the application (deterministic default).
     const ceiling = ui.deploymentCeiling ?? policy.deployment?.ceiling;
     const enterprise = stat.refs.find((x) => x.kind === 'enterprise-parent');
-    if (enterprise && !ctx.knowledge.bound('ENT_LIB_PINS')) missing.push('IN-08: enterprise parent detected but ENT_LIB_PINS knowledge is not approved/locked');
+    let derived: EnterprisePins | undefined;
+    if (enterprise && !ctx.knowledge.declared('ENT_LIB_PINS') && bootVersion && enterprise.parentVersion) {
+      const r = deriveEnterprisePins(policy, enterprise.coordinate!, enterprise.parentVersion, bootVersion, ui.targetBoot, targetVersion);
+      if (typeof r === 'string') conflicts.push(`IN-08: ${r}`);
+      else { derived = r; ctx.knowledge.derive('ENT_LIB_PINS', r); }
+    }
     const envData = await ctx.stepData<{ maven?: string }>('F0.1');
     const usesCloud = r.poms.some((p) => p.dependencies('dependencyManagement').some((d) => `${d.groupId}:${d.artifactId}` === CLOUD_BOM));
     const inputs: ResolvedInputs = {
@@ -95,7 +100,7 @@ const F0_2: StepExecutor = {
       target: { minor: target, pin: targetVersion },
       java: { current: currentJava, target: target ? Math.max(currentJava ?? 0, javaFor(policy, target) ?? 0) : undefined, modules: javaByModule },
       cloud: { current: usesCloud ? cloudVersionOf(r.poms[0]!) ?? r.poms.map(cloudVersionOf).find(Boolean) : undefined, target: usesCloud && target ? policy.cloud?.trains?.[target]?.version : undefined },
-      enterprise: { parent: enterprise?.coordinate },
+      enterprise: { parent: enterprise?.coordinate, pins: derived?.parent.pins, derived },
       changeRequest: cr, tools: { maven: envData?.maven, rewritePlugin: policy.tools.rewrite.plugin },
       localStart: ui.localStart ?? { possible: false }, deploymentCeiling: ceiling,
       conflicts, missing,
@@ -109,6 +114,32 @@ const F0_2: StepExecutor = {
     return outcome ?? passed(`inputs resolved and approved: Boot ${bootVersion} → ${targetVersion ?? target}`, { inputs, inputsHash: hashOf(inputs) });
   },
 };
+
+/**
+ * ENT_LIB_PINS derived from the project's own company parent, with no external source: the parent version follows the
+ * Boot version it brings (3.4.5-SNAPSHOT brings 3.4.5), so every stop gets the policy Boot pin plus the same suffix.
+ * The source minor keeps the parent as it is. F0.8 then resolves every derived parent and checks the Boot it brings.
+ */
+export function deriveEnterprisePins(policy: Parameters<typeof stopsBetween>[0], parentGa: string, parentVersion: string, currentBoot: string, target?: string, targetVersion?: string): EnterprisePins | string {
+  if (!parentVersionFor(parentVersion, currentBoot, currentBoot)) {
+    return `company parent ${parentGa}:${parentVersion} brings Spring Boot ${currentBoot}, but its version does not follow the Boot version, so the parent version for the target cannot be derived; set the Spring Boot version in the project (spring-boot.version property or spring-boot-dependencies import) or use a parent whose version follows Boot`;
+  }
+  const pins: Record<string, string> = { [minorOf(currentBoot)]: parentVersion };
+  if (target && targetVersion && compareVersions(targetVersion, currentBoot) > 0) {
+    let stops: string[] = [];
+    try { stops = stopsBetween(policy, currentBoot, target); } catch { stops = []; }
+    stops.forEach((m, i) => {
+      const boot = i === stops.length - 1 ? targetVersion : policy.boot.pins[m];
+      if (boot) pins[m] = parentVersionFor(parentVersion, currentBoot, boot)!;
+    });
+  }
+  const [g1, g2] = parentGa.split(':')[0]!.split('.');
+  return {
+    parent: { ga: parentGa, pins }, libraries: {}, groups: g2 ? [`${g1}.${g2}`] : [g1!],
+    allowSnapshots: /SNAPSHOT/i.test(parentVersion),
+    basis: `derived from ${parentGa}:${parentVersion} (brings Spring Boot ${currentBoot}): parent version = Boot version${parentVersion.slice(currentBoot.length) ? ` + "${parentVersion.slice(currentBoot.length)}"` : ''}`,
+  };
+}
 
 export function flattenTree(json: unknown): { ga: string; version: string; scope?: string }[] {
   const out: { ga: string; version: string; scope?: string }[] = [];
@@ -233,7 +264,7 @@ const F0_8: StepExecutor = {
         if (!pin) { problems.push(`ENT_LIB_PINS has no ${ent.parent.ga} version for Boot ${j.to}`); continue; }
         const r = await bootVersionOfParent(ctx, ent.parent.ga, pin, inputs.java.current);
         corporate.push({ jump: j.key, parent: ent.parent.ga, pin, boot: r.boot, chain: r.chain });
-        if (r.error) problems.push(`enterprise parent ${ent.parent.ga}:${pin}: ${r.error}`);
+        if (r.error) problems.push(`company parent ${ent.parent.ga}:${pin} for Spring Boot ${j.toPin}: ${r.error} (it must be published in your Maven repositories before this target can be used)`);
         else if (r.boot !== j.toPin) problems.push(`enterprise parent ${ent.parent.ga}:${pin} (ENT_LIB_PINS ${j.to}) brings Spring Boot ${r.boot}, but the policy pin for ${j.to} is ${j.toPin}: align ENT_LIB_PINS or boot.pins.${j.to}`);
       }
     }

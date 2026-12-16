@@ -9,6 +9,8 @@ import { Exec, NodeProcessRunner, type ProcessRunner } from '../exec.js';
 import { fetchHttp, type HttpClient } from '../http.js';
 import { DEFAULT_KNOWLEDGE_DIRS, KNOWLEDGE_LOCK, KnowledgeSession, type KnowledgeLock } from '../knowledge/session.js';
 import { KnowledgeView } from '../knowledge/view.js';
+import { PATHS } from '../engine/paths.js';
+import type { ResolvedInputs } from '../planner/types.js';
 import { loadPolicyFile, locatePolicy } from '../policy/locate.js';
 import type { LoadedPolicy } from '../policy/types.js';
 import { defaultRegistry, checkRegistry, type Registry } from '../registry/index.js';
@@ -78,6 +80,9 @@ export async function composeServices(opts: ComposeOptions = {}): Promise<Compos
   const knowledgeSession = new KnowledgeSession(fs, approvals, knowledgeDirs, opts.now);
   const lock = await fs.readJson<KnowledgeLock>(KNOWLEDGE_LOCK);
   const knowledge = new KnowledgeView(lock, await knowledgeSession.sources(), KnowledgeView.policyBindings(policy.policy.knowledge));
+  // Company parent pins F0.2 derived from the project (no external source) stay bound in later runs.
+  const resolved = await fs.readJson<ResolvedInputs>(PATHS.inputs).catch(() => undefined);
+  if (resolved?.enterprise?.derived) knowledge.derive('ENT_LIB_PINS', resolved.enterprise.derived);
   const evidence = new EvidenceStore(fs);
   for (const w of warnings) opts.logger?.(w);
   return {

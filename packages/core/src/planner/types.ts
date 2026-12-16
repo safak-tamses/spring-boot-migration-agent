@@ -16,13 +16,23 @@ export interface ResolvedInputs {
   target: { minor?: string; pin?: string };
   java: { current?: number; target?: number; modules: Record<string, string | undefined> };
   cloud: { current?: string; target?: string };
-  enterprise: { parent?: string; pins?: Record<string, string> };
+  enterprise: { parent?: string; pins?: Record<string, string>; derived?: EnterprisePins };
   changeRequest?: string;
   tools: { maven?: string; rewritePlugin?: string };
   localStart: LocalStart;
   deploymentCeiling?: string;
   conflicts: string[];
   missing: string[];
+}
+
+/** ENT_LIB_PINS content: company parent version per Boot minor, corporate groups and library pins. */
+export interface EnterprisePins {
+  parent: { ga: string; pins: Record<string, string> };
+  libraries: Record<string, Record<string, string>>;
+  groups: string[];
+  allowSnapshots: boolean;
+  /** How the pins were obtained (shown in the evidence). */
+  basis: string;
 }
 
 export interface ProjectFacts {

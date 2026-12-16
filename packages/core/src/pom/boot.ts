@@ -48,6 +48,34 @@ export function bootNotEditable(poms: PomFile[], refs: BootRef[]): string | unde
   return `no POM in this repository declares the Spring Boot version (no spring-boot-starter-parent, no spring-boot-dependencies import, no spring-boot.version property); it is inherited from ${from}, so the agent cannot change it here`;
 }
 
+/**
+ * Enterprise (company) parents: those the policy lists, plus every parent from outside the repository of a POM that
+ * declares no Spring Boot version itself (no starter parent, spring-boot-dependencies import or spring-boot.version).
+ * Such a parent can only bring Boot by inheritance; F0.2 checks that with the effective POM and the parent chain.
+ */
+export function enterpriseParentsOf(poms: PomFile[], listed: readonly string[] = []): string[] {
+  const own = new Set(poms.map((p) => `${p.groupId}:${p.artifactId}`));
+  const out = new Set(listed);
+  for (const p of poms) {
+    const parent = p.parent();
+    if (!parent || own.has(ga(parent)) || ga(parent) === BOOT_PARENT || ga(parent) === BOOT_BOM) continue;
+    if (bootRefOf(p).kind === 'none') out.add(ga(parent));
+  }
+  return [...out];
+}
+
+/**
+ * The company parent version for each Boot version, derived from the project's own parent: the parent follows the
+ * Boot version it brings (root-pom-spring-boot 3.4.5-SNAPSHOT brings Boot 3.4.5), so Boot X maps to X plus the same
+ * suffix. Undefined when the parent version does not start with the Boot version: then nothing is guessed.
+ */
+export function parentVersionFor(parentVersion: string, currentBoot: string, boot: string): string | undefined {
+  if (!parentVersion.startsWith(currentBoot)) return undefined;
+  const suffix = parentVersion.slice(currentBoot.length);
+  if (suffix && !/^[-.]/.test(suffix)) return undefined;
+  return `${boot}${suffix}`;
+}
+
 export function cloudVersionOf(pom: PomFile): string | undefined {
   const d = pom.dependencies('dependencyManagement').find((x) => ga(x) === CLOUD_BOM);
   return d?.version ?? pom.properties()['spring-cloud.version'];

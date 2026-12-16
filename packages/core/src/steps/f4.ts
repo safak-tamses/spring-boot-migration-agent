@@ -47,8 +47,19 @@ const F4_2: StepExecutor = {
       }
       if (next !== pom) await savePom(ctx, next);
     }
-    await ctx.artifact('ent-lib-pins.json', { parent: ctx.args.parent, parentPin, libraries: libs, changes });
-    return passed(`${changes.length} corporate pin(s) applied from the knowledge lock`, { changes }, { commitKind: 'automation' });
+    // Corporate libraries whose version follows the source Boot version (e.g. 3.4.5-LIV-112): their release for the
+    // target is not derivable (build numbers), so the developer sets it; nothing is guessed.
+    const sourceBoot = ctx.args.sourceBoot as string | undefined;
+    const groups = (ctx.args.groups as string[] | undefined) ?? [];
+    const tied: { pom: string; ga: string; version: string; property?: string }[] = [];
+    if (sourceBoot) for (const pom of (await repo(ctx)).poms) for (const d of pom.allDependencies()) {
+      if (libs[ga(d)] || !d.version || !groups.some((g) => d.groupId === g || d.groupId.startsWith(`${g}.`))) continue;
+      if (d.version === sourceBoot || d.version.startsWith(`${sourceBoot}-`)) tied.push({ pom: pom.path, ga: ga(d), version: d.version, property: d.rawVersion && /^\$\{([^}]+)\}$/.exec(d.rawVersion)?.[1] || undefined });
+    }
+    await ctx.artifact('ent-lib-pins.json', { parent: ctx.args.parent, parentPin, libraries: libs, changes, versionFollowsBoot: tied });
+    const target = String(parentPin ?? '').replace(/-.*$/, '') || 'the target';
+    const actions = tied.map((t) => ({ title: `Set the ${t.ga} release for Spring Boot ${target}`, reason: `${t.ga} ${t.version} follows Spring Boot ${sourceBoot}; its release for ${target} cannot be derived`, owner: 'developer', location: `${t.pom}${t.property ? ` (property ${t.property})` : ''}`, instruction: `Set ${t.property ?? t.ga} to the ${t.ga} release built for Spring Boot ${target}`, verification: 'sbu run (F4.6 dependency rules, F5/F6 build)', blocking: false }));
+    return passed(`${changes.length} corporate pin(s) applied${tied.length ? `; ${tied.length} corporate library version(s) follow Boot ${sourceBoot} (to-do)` : ''}`, { changes, versionFollowsBoot: tied.length }, { commitKind: 'automation', actions });
   },
 };
 
@@ -143,8 +154,9 @@ export async function measureDependencyRules(ctx: StepContext, trees: Record<str
   const v: DepRuleViolation[] = [];
   const bom = bomManaged(await ctx.localRepo(), BOOT_GROUP, 'spring-boot-dependencies', jump.toPin);
   const framework = bom.properties['spring-framework.version'];
-  const corporate = ctx.policy.policy.enterprise?.groups ?? [];
-  const allowSnap = !!ctx.policy.policy.enterprise?.allowSnapshots;
+  const ent = ctx.knowledge.get<{ groups?: string[]; allowSnapshots?: boolean }>('ENT_LIB_PINS');
+  const corporate = [...new Set([...(ctx.policy.policy.enterprise?.groups ?? []), ...(ent?.groups ?? [])])];
+  const allowSnap = !!(ctx.policy.policy.enterprise?.allowSnapshots || ent?.allowSnapshots);
   const versionsByGa = new Map<string, Set<string>>();
   for (const [mod, list] of Object.entries(trees)) {
     for (const d of list) {

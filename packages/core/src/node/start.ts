@@ -3,12 +3,13 @@ import { PATHS } from '../engine/paths.js';
 import type { UpgradePlan } from '../planner/types.js';
 import { jdkHomeFor } from '../policy/chain.js';
 import { isPlaceholder } from '../policy/load.js';
-import { bootNotEditable, javaReleaseOf, CLOUD_BOM } from '../pom/boot.js';
+import { bootNotEditable, enterpriseParentsOf, parentVersionFor, javaReleaseOf, CLOUD_BOM } from '../pom/boot.js';
 import { SbuError } from '../errors.js';
 import { resolveEffectiveBoot } from '../pom/effective.js';
 import { ga } from '../pom/pom-file.js';
 import { collectRepoFiles } from '../pom/reactor.js';
 import { parseJavaRelease } from '../steps/env.js';
+import { deriveEnterprisePins } from '../steps/f0.js';
 import { detectCurrentBoot, selectTarget, targetOptions, type TargetOption } from '../targets/index.js';
 import type { Composed } from './compose.js';
 
@@ -33,7 +34,7 @@ export async function upgradeChoices(c: Composed, opts: { signal?: AbortSignal; 
   const inProgress = await c.fs.readJson<UpgradePlan>(PATHS.planLock);
   const repo = await collectRepoFiles(c.fs);
   const ui = await readUserInputs(c.fs);
-  const stat = detectCurrentBoot(repo.poms, c.policy.policy.enterprise?.parents ?? []);
+  const stat = detectCurrentBoot(repo.poms, enterpriseParentsOf(repo.poms, c.policy.policy.enterprise?.parents));
   let current = stat.version;
   let reason = stat.reason;
   if (!current && stat.source !== 'mixed' && repo.poms.length) {
@@ -51,7 +52,14 @@ export async function upgradeChoices(c: Composed, opts: { signal?: AbortSignal; 
     }
   }
   current ??= ui.declaredCurrentBoot;
-  const blocked = stat.refs.some((r) => r.kind === 'enterprise-parent') ? undefined : bootNotEditable(repo.poms, stat.refs);
+  // Two ways to declare Boot: in the project (starter parent, BOM import, property) or through a company parent whose
+  // version follows the Boot version it brings (checked with the effective POM). Anything else is refused here.
+  const company = stat.refs.find((r) => r.kind === 'enterprise-parent');
+  let blocked = company ? undefined : bootNotEditable(repo.poms, stat.refs);
+  if (company && current && company.parentVersion && !parentVersionFor(company.parentVersion, current, current)) {
+    blocked = deriveEnterprisePins(c.policy.policy, company.coordinate!, company.parentVersion, current) as string;
+  }
+  if (company && !blocked && current) opts.log?.(`Spring Boot ${current} comes from the company parent ${company.coordinate}:${company.parentVersion}; the upgrade moves that parent to the version of the target.`);
   if (blocked && !inProgress) return { current, reason: blocked, options: [], blocked };
   const usesCloud = repo.poms.some((p) => p.allDependencies().some((d) => ga(d) === CLOUD_BOM || d.groupId === 'org.springframework.cloud'));
   return { current, reason: current ? undefined : reason, options: targetOptions(c.policy.policy, current, { usesCloud }), inProgress: inProgress ?? undefined };

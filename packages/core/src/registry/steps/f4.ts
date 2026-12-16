@@ -1,5 +1,11 @@
 import { ok, skip, type StepDef } from '../types.js';
 import { jumpOf } from './shared.js';
+import type { PlanContext } from '../../planner/types.js';
+
+/** Corporate groups: from the policy and from ENT_LIB_PINS (derived from the company parent's groupId). */
+export function corporateGroups(ctx: Pick<PlanContext, 'policy' | 'knowledge'>): string[] {
+  return [...new Set([...(ctx.policy.policy.enterprise?.groups ?? []), ...(ctx.knowledge.get<{ groups?: string[] }>('ENT_LIB_PINS')?.groups ?? [])])];
+}
 
 export const F4_STEPS: StepDef[] = [
   {
@@ -11,12 +17,12 @@ export const F4_STEPS: StepDef[] = [
   },
   {
     id: 'F4.2', tool: 'conf:ENT_LIB_PINS', plan: (ctx, j) => {
-      const pins = ctx.knowledge.get<{ parent?: { ga: string; pins?: Record<string, string> }; libraries?: Record<string, Record<string, string>> }>('ENT_LIB_PINS', { from: jumpOf(j).from, to: jumpOf(j).to });
+      const pins = ctx.knowledge.get<{ parent?: { ga: string; pins?: Record<string, string> }; libraries?: Record<string, Record<string, string>>; allowSnapshots?: boolean }>('ENT_LIB_PINS', { from: jumpOf(j).from, to: jumpOf(j).to });
       const to = jumpOf(j).to;
       const parentPin = pins?.parent?.pins?.[to];
       const libs = Object.fromEntries(Object.entries(pins?.libraries ?? {}).filter(([gaKey, v]) => v[to] && ctx.facts.dependencies.includes(gaKey)).map(([gaKey, v]) => [gaKey, v[to]!]));
       if (!parentPin && !Object.keys(libs).length) return skip('no approved corporate parent/library pin applies to this jump');
-      return ok({ parent: pins?.parent?.ga, parentPin, libraries: libs, allowSnapshots: !!ctx.policy.policy.enterprise?.allowSnapshots });
+      return ok({ parent: pins?.parent?.ga, parentPin, libraries: libs, allowSnapshots: !!(pins?.allowSnapshots || ctx.policy.policy.enterprise?.allowSnapshots), sourceBoot: ctx.inputs?.boot.version, groups: corporateGroups(ctx) });
     },
   },
   { id: 'F4.3', tool: 'pom-edit:managed-versions', plan: (ctx, j) => ok({ minimums: ctx.policy.policy.dependencies?.minimums ?? {}, boot: jumpOf(j).toPin }) },

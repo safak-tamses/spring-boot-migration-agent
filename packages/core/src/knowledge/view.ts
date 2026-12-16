@@ -8,7 +8,16 @@ import type { SlotId } from './slots.js';
  * itself fixes (policy.knowledge) is bound too: it is approved with the policy and needs no lock.
  */
 export class KnowledgeView {
+  /** Knowledge the agent derives from the project itself (e.g. company parent pins from the parent version). */
+  private derived: KnowledgeBinding[] = [];
+
   constructor(readonly lock: KnowledgeLock | undefined, readonly currentSources: Record<string, string>, readonly fromPolicy: KnowledgeBinding[] = []) {}
+
+  /** Bind derived content to a slot; locked or policy knowledge of the same slot still wins. */
+  derive(slot: SlotId, content: unknown): void {
+    const hash = sha256(canonicalJson({ slot, scope: '', content }));
+    this.derived = [...this.derived.filter((b) => b.slot !== slot), { itemId: `derived:${slot}`, slot, scope: '', source: 'derived', lines: [0, 0], hash, content, approvalId: 'derived' }];
+  }
 
   /** Bindings of the policy's knowledge section (source "policy"). */
   static policyBindings(knowledge: Partial<Record<SlotId, unknown>> | undefined): KnowledgeBinding[] {
@@ -19,7 +28,7 @@ export class KnowledgeView {
   }
 
   get hash(): string {
-    const hashes = [...(this.lock?.bindings ?? []), ...this.fromPolicy].map((b) => b.hash).sort();
+    const hashes = [...(this.lock?.bindings ?? []), ...this.fromPolicy, ...this.derived].map((b) => b.hash).sort();
     return hashes.length || this.lock ? JSON.stringify(hashes) : 'none';
   }
 
@@ -28,10 +37,12 @@ export class KnowledgeView {
     return this.lock.bindings.filter((b) => this.currentSources[b.source] !== this.lock!.sources[b.source]).map((b) => `${b.slot} (${b.source} changed since lock)`);
   }
 
-  /** Locked bindings of a slot; the policy's binding only when nothing is locked for that slot. */
+  /** Locked bindings of a slot; the policy's binding only when nothing is locked; derived knowledge last. */
   bindings(slot: SlotId): KnowledgeBinding[] {
     const locked = this.lock?.bindings.filter((b) => b.slot === slot) ?? [];
-    return locked.length ? locked : this.fromPolicy.filter((b) => b.slot === slot);
+    if (locked.length) return locked;
+    const policy = this.fromPolicy.filter((b) => b.slot === slot);
+    return policy.length ? policy : this.derived.filter((b) => b.slot === slot);
   }
 
   /** Most specific binding: exact jump key, then target minor, then unscoped. */
@@ -46,4 +57,7 @@ export class KnowledgeView {
   }
 
   bound(slot: SlotId): boolean { return this.bindings(slot).length > 0; }
+
+  /** Bound by a lock or the policy (not only derived by the agent). */
+  declared(slot: SlotId): boolean { return this.bindings(slot).some((b) => b.source !== 'derived'); }
 }

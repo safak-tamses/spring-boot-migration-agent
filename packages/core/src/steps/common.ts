@@ -4,7 +4,7 @@ import { SbuError } from '../errors.js';
 import type { StepOutcome } from '../engine/types.js';
 import { collectRepoFiles } from '../pom/reactor.js';
 import { PomFile } from '../pom/pom-file.js';
-import { bootRefOf } from '../pom/boot.js';
+import { bootRefOf, enterpriseParentsOf } from '../pom/boot.js';
 import type { StepContext } from './context.js';
 import { lifecycleEvidence, type LifecycleData } from './maven.js';
 
@@ -71,7 +71,7 @@ export async function loadPom(ctx: StepContext, rel: string): Promise<PomFile> {
 
 export async function bootRefs(ctx: StepContext) {
   const r = await repo(ctx);
-  return { repo: r, refs: r.poms.map((p) => ({ pom: p, ref: bootRefOf(p, ctx.policy.policy.enterprise?.parents ?? []) })) };
+  return { repo: r, refs: r.poms.map((p) => ({ pom: p, ref: bootRefOf(p, enterpriseParentsOf(r.poms, ctx.policy.policy.enterprise?.parents)) })) };
 }
 
 /** Run a lifecycle, store the raw log and a summarised evidence artefact. */

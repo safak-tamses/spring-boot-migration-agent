@@ -13,6 +13,9 @@ Artifactory, no model, and no views: everything runs from the command palette (C
 - **Run / resume, Run next step, Pause / cancel, Select target version…, Set Maven and JDK paths…, Approve…/Reject…
   (only real choices), Open report/todo, Show embedded policy, Restart failed phase…, Recover interrupted step…**
 
+The Spring Boot version may be declared in the project or come from a company parent POM whose version follows Boot
+(`3.4.5-SNAPSHOT` → `3.5.8-SNAPSHOT`); the agent then moves the parent and checks that it exists and brings the target.
+
 The same upgrade runs from a terminal with the `sbu` CLI (`sbu wizard`, or `sbu init`, `sbu target`, `sbu run`).
 
 Requires a trusted workspace with a root `pom.xml`, Git, Maven and a JDK 17+. Push, PR creation, CI and deployment stay

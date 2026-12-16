@@ -29,6 +29,20 @@ above its current one (never down). Stops on the way use their pin (2.7.11, 3.1.
 The composites move versions to the newest patch of their minor; step F3.5 then pins the exact policy version.
 Spring Cloud projects get the policy train per stop (2021.0.9, 2022.0.5, 2023.0.6, 2024.0.3, 2025.0.3, 2025.1.5).
 
+## Where the Boot version comes from
+
+The current version is checked two ways, and the upgrade changes it where it is declared:
+
+1. **In the project:** `spring-boot-starter-parent`, a `spring-boot-dependencies` import or a `spring-boot.version`
+   property. The agent moves that version (and OpenRewrite migrates the code).
+2. **Through a company parent POM** (e.g. `root-pom-spring-boot:3.4.5-SNAPSHOT` with no Boot version in the project).
+   The current version is read from Maven's effective POM. The parent's version must follow the Boot version it brings
+   (3.4.5-SNAPSHOT brings 3.4.5), so the parent for the target is that version with the same suffix: 3.4.5-SNAPSHOT →
+   3.5.8-SNAPSHOT. Before any branch is created, F0.8 resolves each such parent from your Maven repositories and checks
+   that it brings exactly the policy Boot version; a missing parent stops the run there. Company libraries whose
+   version follows Boot (e.g. `3.4.5-LIV-112`) cannot be derived and become a to-do for the developer. A company parent
+   whose version does not follow Boot is refused before the target choice.
+
 ## The policy
 
 The policy is embedded in the agent; only the **Maven installation directory** and a **JDK 17+ directory** are yours.

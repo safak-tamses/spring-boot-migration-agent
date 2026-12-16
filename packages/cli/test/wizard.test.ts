@@ -103,7 +103,31 @@ test('init refuses a JDK older than 17 and a directory without Maven', async () 
   assert.equal(existsSync(path.join(root, '.spring-upgrade/policy/policy.yaml')), false);
 });
 
-test('a project whose Boot version comes from a company parent is refused before any branch or change', async () => {
+test('a company parent whose version follows Boot (3.3.2-SNAPSHOT brings 3.3.2) is upgraded through the parent', async () => {
+  const root = bare('3.3.2');
+  const pom = readFileSync(path.join(root, 'pom.xml'), 'utf8')
+    .replace(/<parent>[\s\S]*?<\/parent>/, '<parent><groupId>com.example.sdlc.pom</groupId><artifactId>root-pom-spring-boot</artifactId><version>3.3.2-SNAPSHOT</version></parent>');
+  writeFileSync(path.join(root, 'pom.xml'), pom);
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qam', 'company parent'], { cwd: root, stdio: 'ignore' });
+  const t = tools();
+  assert.equal(await main(['init', '--repo', root, '--maven', t.maven, '--java', t.jdk], captureIo(root).io), 0);
+  const runner = new FakeRunner();
+  runner.effectivePom = effectivePomFor('3.3.2');
+  const p = new ScriptedPrompter([{ select: 0 }, { select: /^3\.5\.8$/ }]);
+  const cap = captureIo(root, { PATH: '' });
+  await main(['wizard', '--repo', root], cap.io, { prompter: p, compose: composeWith(runner) });
+  assert.deepEqual(p.asked[1]!.choices, ['3.4.5', '3.5.8', '3.5.16', '4.1.1'], cap.text());
+  assert.match(cap.text(), /comes from the company parent com\.example\.sdlc\.pom:root-pom-spring-boot:3\.3\.2-SNAPSHOT/);
+  assert.ok(existsSync(path.join(root, '.spring-upgrade/inputs.json')), cap.text());
+  const inputs = JSON.parse(readFileSync(path.join(root, '.spring-upgrade/inputs.json'), 'utf8'));
+  assert.equal(inputs.boot.source, 'enterprise-parent');
+  assert.deepEqual(inputs.enterprise.pins, { '3.3': '3.3.2-SNAPSHOT', '3.4': '3.4.5-SNAPSHOT', '3.5': '3.5.8-SNAPSHOT' });
+  assert.deepEqual(inputs.enterprise.derived.groups, ['com.example']);
+  assert.equal(inputs.enterprise.derived.allowSnapshots, true);
+  assert.deepEqual(inputs.conflicts, [], cap.text());
+});
+
+test('a company parent whose version does not follow Boot is refused before any branch or change', async () => {
   const root = bare('3.3.2');
   const pom = readFileSync(path.join(root, 'pom.xml'), 'utf8')
     .replace(/<parent>[\s\S]*?<\/parent>/, '<parent><groupId>com.example</groupId><artifactId>company-parent</artifactId><version>7.0.0</version></parent>');
@@ -116,6 +140,6 @@ test('a project whose Boot version comes from a company parent is refused before
   const cap = captureIo(root, { PATH: '' });
   const code = await main(['wizard', '--repo', root], cap.io, { prompter: new ScriptedPrompter([{ select: 0 }]), compose: composeWith(runner) });
   assert.notEqual(code, 0);
-  assert.match(cap.text(), /inherited from the parent POM com\.example:company-parent:7\.0\.0/);
+  assert.match(cap.text(), /company parent com\.example:company-parent:7\.0\.0 brings Spring Boot 3\.3\.2, but its version does not follow the Boot version/);
   assert.equal(execFileSync('git', ['branch', '--list', 'upgrade/*'], { cwd: root, encoding: 'utf8' }).trim(), '');
 });

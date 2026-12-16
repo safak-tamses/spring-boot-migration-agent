@@ -1,10 +1,10 @@
 import { existsSync } from 'node:fs';
 import * as path from 'node:path';
 import {
-  collectRepoFiles, describeTarget, detectCurrentBoot, PATHS, readUserInputs, SbuError, selectTarget, targetOptions, writeUserInputs,
+  collectRepoFiles, describeTarget, detectCurrentBoot, enterpriseParentsOf, PATHS, readUserInputs, SbuError, selectTarget, targetOptions, writeUserInputs,
   CLOUD_BOM, ga, type Composed, type CurrentBoot, type RepoFiles, type TargetOption, type UserInputsPatch,
 } from '@spring-upgrade/core';
-import { managedPolicyPath, managedPolicyPaths, writeManagedPolicy } from '@spring-upgrade/core/node';
+import { managedPolicyPath, managedPolicyPaths, upgradeChoices, writeManagedPolicy } from '@spring-upgrade/core/node';
 import { table } from '../io.js';
 import type { CliContext } from '../runtime.js';
 
@@ -25,17 +25,18 @@ export async function cmdInit(ctx: CliContext): Promise<number> {
 
 export async function inspectProject(c: Composed): Promise<{ repo: RepoFiles; current: CurrentBoot; usesCloud: boolean }> {
   const repo = await collectRepoFiles(c.fs);
-  const current = detectCurrentBoot(repo.poms, c.policy.policy.enterprise?.parents ?? []);
+  const current = detectCurrentBoot(repo.poms, enterpriseParentsOf(repo.poms, c.policy.policy.enterprise?.parents));
   const usesCloud = repo.poms.some((p) => p.allDependencies().some((d) => ga(d) === CLOUD_BOM || d.groupId === 'org.springframework.cloud'));
   return { repo, current, usesCloud };
 }
 
-export async function loadTargets(c: Composed, opts: { declaredCurrent?: string; currentOverride?: string } = {}): Promise<{ current: CurrentBoot; options: TargetOption[]; usesCloud: boolean; warnings: string[] }> {
+export async function loadTargets(c: Composed): Promise<{ current: CurrentBoot; options: TargetOption[]; usesCloud: boolean; warnings: string[] }> {
   const { current, usesCloud } = await inspectProject(c);
-  const ui = await readUserInputs(c.fs);
-  const version = opts.currentOverride ?? current.version ?? opts.declaredCurrent ?? ui.declaredCurrentBoot;
-  const options = targetOptions(c.policy.policy, version, { usesCloud });
-  return { current, options, usesCloud, warnings: [current.reason && !current.version && !opts.currentOverride ? `current Boot: ${current.reason}` : undefined].filter(Boolean) as string[] };
+  // Same resolution as the wizard and VS Code: static POM first, then the effective POM (company parents).
+  const ch = await upgradeChoices(c);
+  if (ch.blocked) throw new SbuError('UNSUPPORTED', ch.blocked);
+  const resolved: CurrentBoot = ch.current && !current.version ? { ...current, version: ch.current, source: current.refs.some((r) => r.kind === 'enterprise-parent') ? 'enterprise-parent' : current.source, reason: undefined } : current;
+  return { current: resolved, options: ch.options, usesCloud, warnings: [ch.reason && !ch.current ? `current Boot: ${ch.reason}` : undefined].filter(Boolean) as string[] };
 }
 
 export async function cmdTargets(ctx: CliContext): Promise<number> {

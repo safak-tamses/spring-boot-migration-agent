@@ -7,7 +7,7 @@ import { readUserInputs } from '../inputs.js';
 import { SLOT_SPECS } from '../knowledge/slots.js';
 import { ENGINE_VERSION, planPhase, verifyPlanHash } from '../planner/compile.js';
 import type { PlannedPhase, PlannedStep, ResolvedInputs, UpgradePlan } from '../planner/types.js';
-import { bootRefOf } from '../pom/boot.js';
+import { bootRefOf, enterpriseParentsOf } from '../pom/boot.js';
 import { ga } from '../pom/pom-file.js';
 import { collectRepoFiles } from '../pom/reactor.js';
 import { projectFacts } from '../registry/facts.js';
@@ -212,7 +212,7 @@ export class Engine {
     const jvm = await this.s.fs.readOptional('.mvn/jvm.config');
     for (const m of (jvm ?? '').matchAll(/--add-(?:opens|exports)[ =]([\w./=-]+)/g)) flags.add(m[1]!);
     return {
-      refs: repo.poms.map((p) => bootRefOf(p, this.s.policy.policy.enterprise?.parents ?? [])).filter((r) => r.kind !== 'none').map((r) => ({ pom: r.pom, kind: r.kind, version: r.version, coordinate: r.coordinate, parentVersion: r.parentVersion })),
+      refs: repo.poms.map((p) => bootRefOf(p, enterpriseParentsOf(repo.poms, this.s.policy.policy.enterprise?.parents))).filter((r) => r.kind !== 'none').map((r) => ({ pom: r.pom, kind: r.kind, version: r.version, coordinate: r.coordinate, parentVersion: r.parentVersion })),
       deps: Object.fromEntries(repo.poms.map((p) => [p.path, p.dependencies().map((d) => `${ga(d)}|${d.scope ?? 'compile'}|${d.version ?? ''}`).sort()])),
       flags: [...flags].sort(),
       parents: Object.fromEntries(repo.poms.map((p) => [p.path, p.parent()?.version])),
@@ -438,7 +438,7 @@ export class Engine {
     }
     const baselineBuild = await this.s.evidence.result('J0/F0', 'F0.5');
     const jump = plan?.jumps.find((j) => j.id === planned.jump);
-    const ent = this.s.knowledge.get<{ parent?: { ga: string; pins?: Record<string, string> }; libraries?: Record<string, Record<string, string>> }>('ENT_LIB_PINS', { from: jump?.from, to: jump?.to });
+    const ent = this.s.knowledge.get<{ parent?: { ga: string; pins?: Record<string, string> }; libraries?: Record<string, Record<string, string>>; groups?: string[] }>('ENT_LIB_PINS', { from: jump?.from, to: jump?.to });
     const inputs = await this.inputs();
     await this.s.approvals.reload();
     const dirty = await this.s.git.dirty();
@@ -448,7 +448,7 @@ export class Engine {
       key, phase: planned.phase, jumpId: planned.jump, jump, planPhase: planned, plan, steps,
       expect: {
         allowedFlags: this.s.policy.policy.dependencies?.allowedJvmFlags ?? [], localStart: !!inputs?.localStart.possible, enterprise: inputs?.boot.source === 'enterprise-parent', final: !!jump?.final,
-        intermediateEnterpriseTolerance: !!this.s.policy.policy.gateContract?.intermediateEnterpriseTolerance, corporateGroups: this.s.policy.policy.enterprise?.groups ?? [],
+        intermediateEnterpriseTolerance: !!this.s.policy.policy.gateContract?.intermediateEnterpriseTolerance, corporateGroups: [...new Set([...(this.s.policy.policy.enterprise?.groups ?? []), ...(ent?.groups ?? [])])],
         corporate: ent ? { parent: ent.parent?.ga, parentPin: jump ? ent.parent?.pins?.[jump.to] : undefined, sourceParentPin: jump ? ent.parent?.pins?.[jump.from] : undefined, libraries: Object.fromEntries(Object.entries(ent.libraries ?? {}).filter(([, v]) => jump && v[jump.to]).map(([k, v]) => [k, v[jump!.to]!])) } : undefined,
         slotsRequiredAtF0: SLOT_SPECS.filter((s) => s.requirement.kind === 'phase' && s.requirement.phase === 'F0').map((s) => s.id).concat(inputs?.boot.source === 'enterprise-parent' ? ['ENT_LIB_PINS'] : []),
       },
